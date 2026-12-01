@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use futures_util::future::BoxFuture;
 use reqwest::{Client, Url};
 
 pub type TokenProvider = Arc<dyn Fn() -> Result<String> + Send + Sync>;
@@ -22,8 +23,13 @@ pub enum GitAccess {
 
 /// The host's word on a request: by the agent its [`AGENT_HEADER`] names
 /// (`None` without one), to `owner/repo`, doing what [`GitAccess`] says.
-/// `Err` is why it is refused, in the words the agent reads.
-pub type Gate = Arc<dyn Fn(Option<&str>, &str, GitAccess) -> Result<(), String> + Send + Sync>;
+/// `Err` is why it is refused, in the words the agent reads. It may write
+/// down what it heard before it answers.
+pub type Gate = Arc<
+    dyn Fn(Option<String>, String, GitAccess) -> BoxFuture<'static, Result<(), String>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -68,7 +74,7 @@ impl AppState {
 
     /// The host's word on `access` to `owner/repo` by the agent `headers`
     /// name.
-    pub(crate) fn admit(
+    pub(crate) async fn admit(
         &self,
         headers: &axum::http::HeaderMap,
         owner: &str,
@@ -77,8 +83,9 @@ impl AppState {
     ) -> std::result::Result<(), String> {
         let agent = headers
             .get(AGENT_HEADER)
-            .and_then(|value| value.to_str().ok());
-        (self.gate)(agent, &format!("{owner}/{repo}"), access)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        (self.gate)(agent, format!("{owner}/{repo}"), access).await
     }
 
     pub(crate) async fn get_token(&self) -> Result<String> {

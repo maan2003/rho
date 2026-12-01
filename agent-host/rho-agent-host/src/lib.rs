@@ -341,12 +341,19 @@ fn spawn_octo_server(
         Arc::new(move || secrets.get("GITHUB_TOKEN").context("reading GITHUB_TOKEN"));
     let (db, main_pushes) = (services.db.clone(), services.main_pushes.clone());
     let gate: octo_server::Gate = Arc::new(move |agent, repo, access| {
-        let repo = rho_agent_hosts::protocol::Repo::parse(repo)?;
-        let workset = agent
-            .and_then(|agent| AgentId::from_encoded(agent).ok())
-            .and_then(|agent| db.read().agent(agent))
-            .map(|head| head.workset);
-        main_pushes.admit(workset, &repo, access, rho_agent_types::UnixMs::now())
+        let pusher = agent
+            .and_then(|agent| AgentId::from_encoded(&agent).ok())
+            .and_then(|agent| {
+                let workset = db.read().agent(agent)?.workset;
+                Some(main_pushes::Pusher { agent, workset })
+            });
+        let main_pushes = main_pushes.clone();
+        Box::pin(async move {
+            let repo = rho_agent_hosts::protocol::Repo::parse(&repo)?;
+            main_pushes
+                .admit(pusher, &repo, access, rho_agent_types::UnixMs::now())
+                .await
+        })
     });
     let router = octo_server::router(token_provider, gate, github_api_url);
     tokio::spawn(async move {

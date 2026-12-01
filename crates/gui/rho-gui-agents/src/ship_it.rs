@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use rho_agent_hosts::protocol::{AllowMainPushes, RevokeMainPushes};
 use rho_agent_types::UnixMs;
 use rho_chat::ThreadId;
-use rho_chat::main_pushes::{Choice, Target as Lease, choose};
+use rho_chat::main_pushes::{Among, Choice, Target as Lease, choose};
 use rho_dealer::Addressed as _;
 use rho_gui_frame::{Answer, Command, Frame, Prompt, ShipIt, Spelling, Target, Via};
 
@@ -75,49 +75,67 @@ fn timestamp(at: UnixMs) -> Timestamp {
 /// The repositories `allow main pushes` acts on from the place in view:
 /// those of the thread in view, or every one known when it is no thread
 /// or meets no workset that reached one.
-fn targets(frame: Frame, model: Model) -> Vec<Lease> {
+fn targets(frame: Frame, model: Model) -> Among {
     let main_pushes = model.main_pushes.peek();
     let thread = frame.here().and_then(|here| ThreadId::from_address(&here));
     with_names(frame, model, |names| {
         let Some(mail) = names.mail else {
-            return Vec::new();
+            return Among::Everything(Vec::new());
         };
-        let here = thread
-            .map(|thread| main_pushes.of_thread(names.map, mail, thread))
-            .unwrap_or_default();
-        if here.is_empty() {
-            main_pushes.targets(names.map, mail)
-        } else {
-            here
+        match thread {
+            Some(thread) => match main_pushes.of_thread(names.map, mail, thread) {
+                here if here.is_empty() => Among::Everything(main_pushes.targets(names.map, mail)),
+                here => Among::Thread(thread, here),
+            },
+            None => Among::Everything(main_pushes.targets(names.map, mail)),
         }
     })
 }
 
-/// `rho (workset 0a1b2c3d4e5f)`, as the echo line names a lease.
-fn named(target: &Lease) -> String {
-    format!("{} (workset {})", target.repo.name(), target.workset)
+/// Every target `allow main pushes` may act on from the place in view.
+fn all_targets(frame: Frame, model: Model) -> Vec<Lease> {
+    match targets(frame, model) {
+        Among::Thread(_, targets) | Among::Everything(targets) => targets,
+    }
+}
+
+/// `acme/rho for rho · Flaky clock test`, as the echo line names a lease:
+/// the repository and the work its workset does, or the workset itself
+/// while no agent of it is known.
+fn named(frame: Frame, model: Model, target: &Lease) -> String {
+    let work = with_names(frame, model, |names| {
+        let lead = target
+            .agents
+            .first()
+            .map(|agent| names.map.workset_lead(*agent).unwrap_or(*agent))?;
+        Some(names.work_name(lead).work())
+    });
+    match work {
+        Some(work) => format!("{} for {work}", target.repo),
+        None => format!("{} for workset {}", target.repo, target.workset),
+    }
 }
 
 pub fn commands(frame: Frame, model: Model) -> Vec<Command> {
     let shown = match choose(targets(frame, model)) {
         _ if sealed(frame) => LOCAL_THREAD.to_owned(),
-        Choice::Grant(target) => named(&target),
+        Choice::Grant(target) => named(frame, model, &target),
         Choice::Ask {
             targets,
             default: Some(at),
-        } => format!("{} · pick…", named(&targets[at])),
+        } => format!("{} · pick…", named(frame, model, &targets[at])),
         Choice::Ask { .. } => "pick repo…".to_owned(),
         Choice::Nothing => "no repo reached".to_owned(),
     };
     let now = UnixMs::now();
-    let leased: Vec<Lease> = targets(frame, model)
+    let leased: Vec<Lease> = all_targets(frame, model)
         .into_iter()
         .filter(|target| target.leased(now))
         .collect();
     let revoked = match leased.as_slice() {
         _ if sealed(frame) => LOCAL_THREAD.to_owned(),
         [] => "no lease holds".to_owned(),
-        [target] => named(target),
+        [target] => named(frame, model, target),
         _ => "pick lease…".to_owned(),
     };
     vec![
@@ -168,8 +186,9 @@ fn allow(frame: Frame, model: Model, via: Via, typed: Option<String>) {
             }
         }
     };
-    let grant =
-        Rc::new(move |frame: Frame, target: Lease| grant(frame, target, said.clone(), lasts));
+    let grant = Rc::new(move |frame: Frame, target: Lease| {
+        grant(frame, model, target, said.clone(), lasts)
+    });
     match choose(targets(frame, model)) {
         Choice::Grant(target) => grant(frame, target),
         Choice::Ask { targets, default } => pick(
@@ -188,7 +207,7 @@ fn allow(frame: Frame, model: Model, via: Via, typed: Option<String>) {
 
 /// Hands the lease to the target's host, which holds it until `lasts`
 /// from now on this window's clock.
-fn grant(frame: Frame, target: Lease, said: String, lasts: SignedDuration) {
+fn grant(frame: Frame, model: Model, target: Lease, said: String, lasts: SignedDuration) {
     let Some(link) = frame.link(target.host) else {
         return frame.echo(format!(
             "{}: its host is not attached",
@@ -201,11 +220,9 @@ fn grant(frame: Frame, target: Lease, said: String, lasts: SignedDuration) {
         repo: target.repo.clone(),
         until,
     });
+    let name = named(frame, model, &target);
     answered(frame, call, move |answer| match answer {
-        Ok(()) => frame.echo(format!(
-            "allowed main pushes on {} · {said}",
-            named(&target)
-        )),
+        Ok(()) => frame.echo(format!("allowed main pushes on {name} · {said}")),
         Err(error) => frame.echo(format!("{}: {error:#}", ALLOW_MAIN_PUSHES.name)),
     });
 }
@@ -219,19 +236,26 @@ fn revoke(frame: Frame, model: Model, via: Via) {
         return frame.echo(LOCAL_THREAD);
     }
     let now = UnixMs::now();
-    let leased: Vec<Lease> = targets(frame, model)
+    let leased: Vec<Lease> = all_targets(frame, model)
         .into_iter()
         .filter(|target| target.leased(now))
         .collect();
     match leased.len() {
         0 => frame.echo(format!("{NAME}: no lease holds")),
-        1 => end(frame, leased.into_iter().next().expect("one")),
-        _ => pick(frame, model, format!("{NAME} on:"), leased, None, end),
+        1 => end(frame, model, leased.into_iter().next().expect("one")),
+        _ => pick(
+            frame,
+            model,
+            format!("{NAME} on:"),
+            leased,
+            None,
+            move |frame, target| end(frame, model, target),
+        ),
     }
 }
 
 /// Ends the lease on its host now.
-fn end(frame: Frame, target: Lease) {
+fn end(frame: Frame, model: Model, target: Lease) {
     let Some(link) = frame.link(target.host) else {
         return frame.echo(format!(
             "{}: its host is not attached",
@@ -242,16 +266,18 @@ fn end(frame: Frame, target: Lease) {
         workset: target.workset,
         repo: target.repo.clone(),
     });
+    let name = named(frame, model, &target);
     answered(frame, call, move |answer| match answer {
-        Ok(true) => frame.echo(format!("revoked main pushes on {}", named(&target))),
-        Ok(false) => frame.echo(format!("no lease held on {}", named(&target))),
+        Ok(true) => frame.echo(format!("revoked main pushes on {name}")),
+        Ok(false) => frame.echo(format!("no lease held on {name}")),
         Err(error) => frame.echo(format!("{}: {error:#}", REVOKE_MAIN_PUSHES.name)),
     });
 }
 
 /// Asks which of `targets` to act on, `default` first. Each row names the
-/// repository, the workset and its agents, and what is known of it: a
-/// refusal, a lease, and how many threads share the workset.
+/// repository, the work its workset does and its agents, and what is
+/// known of it: a refusal, a lease, and how many threads share the
+/// workset.
 fn pick(
     frame: Frame,
     model: Model,
@@ -265,23 +291,23 @@ fn pick(
         targets.insert(0, first);
     }
     let now = UnixMs::now();
-    let rows: Rc<Vec<Answer>> = Rc::new(with_names(frame, model, |names| {
+    let names: Vec<String> = targets
+        .iter()
+        .map(|target| named(frame, model, target))
+        .collect();
+    let rows: Rc<Vec<Answer>> = Rc::new(with_names(frame, model, |names_now| {
         targets
             .iter()
+            .zip(names)
             .enumerate()
-            .map(|(at, target)| {
+            .map(|(at, (target, name))| {
                 let agents: Vec<String> = target
                     .agents
                     .iter()
-                    .map(|agent| names.map.agent_code(*agent))
+                    .map(|agent| names_now.map.agent_code(*agent))
                     .collect();
                 Answer {
-                    text: format!(
-                        "{} · workset {} / {}",
-                        target.repo,
-                        target.workset,
-                        agents.join(" ")
-                    ),
+                    text: format!("{name} / {}", agents.join(" ")),
                     word: about(target, now),
                     key: at.to_string(),
                     ..Default::default()

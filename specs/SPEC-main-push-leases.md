@@ -16,11 +16,14 @@ The product rule names only merges onto a protected branch. Octo gates every mer
 
 **What a lease covers.** A lease names one workset and one repository (`owner/name`, lowercase, without `.git`). It carries an absolute expiry. It covers every agent of that workset, and no other workset. A later grant replaces the earlier one, whether shorter or longer. The host keeps leases in its database across restarts, and an expired lease covers nothing.
 
+**What the host remembers.** The host keeps in its database, across restarts, every repository each workset reached and the last refusal there that no lease has answered, with the agent refused. A refusal stands for 24 hours; after that windows no longer hear it, and a grant answers no one. The host tells windows again when a refusal lapses.
+
 **Who grants and revokes.**
 - Only the user grants a lease: `allow main pushes [duration]` (`ship-it`, 30 minutes by default), run from `window.Commands`. No key and no other system's command runs it.
-- The host refuses `AllowMainPushes` on any Host connection that did not arrive over the network (`ClientOrigin::ThisMachine`). That is the local socket where agents' tools connect, so no agent can grant, extend or replace a lease through its own connection.
+- The host takes `AllowMainPushes` only from a window: a Host connection that arrived over the network (`ClientOrigin::Network`), or one whose key the user paired for good (a pairing link or an approved code), on this machine too. A key the host trusts only for the connection, as it trusts every client on its IPC socket where agents' tools connect, grants nothing, so no agent can grant, extend or replace a lease through its own connection. The refusal tells the user to pair the window: run `rho` on the host's machine and open the `rho://` link it prints.
 - `revoke main pushes` ends a lease at once, from any connection.
-- When the target is ambiguous, the grant names the workset, its agents and the repository, and the user confirms it. A workset met in more than one thread always counts as ambiguous.
+- A grant goes at once only from the thread whose workset was refused, when that workset is met in that thread alone. Otherwise the grant names the repository, the work of the workset (its thread's label and subject) and its agents, and the user confirms it: a workset met in more than one thread, several repositories with no refusal, and every grant run off a thread or from a thread that is not the target's. A grant never reaches another thread's workset unasked.
+- A grant posts the user's message `ship-it: main pushes allowed on <repo> for <length>` into the thread of the agent it answers (else of the workset's first agent in a thread), so a waiting agent wakes and the thread keeps a record.
 
 **What an unleased mutation gets.**
 - Octo refuses it at once with a reason that begins `main push needs allow main pushes`. Nothing waits for the user.
@@ -29,6 +32,6 @@ The product rule names only merges onto a protected branch. Octo gates every mer
 - An agent the host cannot place in a workset never gets a lease.
 
 **Trust limits.** The boundary keeps an agent from minting a lease through the host's own interface. It does not hold against an agent that escapes it:
-- Agents are not sandboxed. An agent that enrolls its own key over the local socket (`IrohApprove`, `IrohTrustInMemory`) can then connect over the network and pass for a window.
+- Agents are not sandboxed. An agent that enrolls its own key over the local socket (`IrohPair`, `IrohApprove`, `IrohTrustInMemory`) can then connect as a paired client or over the network and pass for a window.
 - Octo learns the agent from the `x-rho-agent` header, which names an agent but does not prove it. A process on the host can claim another workset's agent and use that workset's lease.
 - The window sets the expiry on its own clock and the host checks it on its own, so clock skew moves the end of a lease.

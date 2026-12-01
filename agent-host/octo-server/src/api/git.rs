@@ -44,7 +44,7 @@ async fn advertise_refs(
     }
 
     let repo = repo.trim_end_matches(".git");
-    if let Err(reason) = state.admit(&headers, &owner, repo, GitAccess::Reach) {
+    if let Err(reason) = state.admit(&headers, &owner, repo, GitAccess::Reach).await {
         return Ok((StatusCode::FORBIDDEN, reason).into_response());
     }
     proxy(
@@ -68,7 +68,7 @@ async fn upload_pack(
     body: Body,
 ) -> Result<Response, AppError> {
     let repo = repo.trim_end_matches(".git");
-    if let Err(reason) = state.admit(&headers, &owner, repo, GitAccess::Reach) {
+    if let Err(reason) = state.admit(&headers, &owner, repo, GitAccess::Reach).await {
         return Ok((StatusCode::FORBIDDEN, reason).into_response());
     }
     proxy(
@@ -98,7 +98,7 @@ async fn receive_pack(
     let repo = repo.trim_end_matches(".git");
     let (commands, body) = read_commands(body).await?;
     let access = access_of(&commands)?;
-    if let Err(reason) = state.admit(&headers, &owner, repo, access) {
+    if let Err(reason) = state.admit(&headers, &owner, repo, access).await {
         // Git sends the pack before it reads an answer.
         let mut rest = body;
         while let Some(chunk) = rest.next().await {
@@ -433,16 +433,15 @@ mod tests {
         let gate: crate::Gate = {
             let asked = asked.clone();
             Arc::new(move |agent, repo, access| {
-                asked
-                    .lock()
-                    .unwrap()
-                    .push((agent.map(str::to_owned), repo.to_owned(), access));
-                match access {
-                    GitAccess::Protected if !leased => {
-                        Err("main push needs allow main pushes".to_owned())
+                asked.lock().unwrap().push((agent, repo, access));
+                Box::pin(async move {
+                    match access {
+                        GitAccess::Protected if !leased => {
+                            Err("main push needs allow main pushes".to_owned())
+                        }
+                        _ => Ok(()),
                     }
-                    _ => Ok(()),
-                }
+                })
             })
         };
         let octo = crate::router(

@@ -44,7 +44,7 @@ pub async fn serve(listener: UnixListener, router: Router) -> Result<()> {
 /// A gate that lets everything through, for tests of everything else.
 #[cfg(test)]
 pub(crate) fn open_gate() -> Gate {
-    Arc::new(|_, _, _| Ok(()))
+    Arc::new(|_, _, _| Box::pin(async { Ok(()) }))
 }
 
 #[cfg(test)]

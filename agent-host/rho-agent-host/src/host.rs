@@ -5,12 +5,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use rho_agent::store::{MailRead as _, StoreRead as _};
 use rho_agent_hosts::protocol::{
     AllowMainPushes, DebugReport, ForgetSavepoints, GccpApprove, GccpContact, GccpHost, GccpList,
     GccpRemove, GccpState, GitTransportPolicy, GuiTelemetryUpload, IrohApprove, IrohDevice,
     IrohDevices, IrohPair, IrohRevoke, IrohTrustInMemory, NameDevice, Open, PlatformSecretsSet,
     PlatformStatus, Request, RevokeMainPushes, Snapshot,
 };
+use rho_agent_types::UnixMs;
 use rho_rpc::ClientOrigin;
 use rho_rpc::protocol::{Answer, Call, write_frame};
 
@@ -40,7 +42,8 @@ where
 }
 
 /// A window hearing what the host knows of main pushes: all of it now, and
-/// again on each change, until it closes the stream.
+/// again on each change and when a refusal lapses, until it closes the
+/// stream.
 async fn serve_main_pushes<R, W>(
     main_pushes: &MainPushes,
     mut reader: R,
@@ -53,23 +56,37 @@ where
     let mut changed = main_pushes.subscribe();
     loop {
         changed.mark_unchanged();
-        let heard = main_pushes.heard(rho_agent_types::UnixMs::now());
+        let now = UnixMs::now();
+        let heard = main_pushes.heard(now);
         write_frame(&mut writer, &heard).await?;
+        let lapse = main_pushes
+            .next_lapse(now)
+            .map(|at| tokio::time::Instant::now() + std::time::Duration::from_millis(at.0 - now.0));
         tokio::select! {
             closed = rho_rpc::protocol::read_frame_optional::<_, ()>(&mut reader) => {
                 return closed.map(|_| ());
             }
             changed = changed.changed() => changed?,
+            () = async {
+                match lapse {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
         }
     }
 }
 
-/// Grants a lease, from a window that reached the host over the network
-/// alone: an agent's tools reach it over this machine's IPC socket, and
-/// an agent must never mint or extend its own lease
-/// (`specs/SPEC-main-push-leases.md`).
+/// Grants a lease, from a window: a client that reached the host over the
+/// network, or one the user paired for good. An agent's tools reach the
+/// host over this machine's IPC socket with a key it trusts for that
+/// connection alone, and an agent must never mint or extend its own lease
+/// (`specs/SPEC-main-push-leases.md`). The workset hears of the grant in
+/// its thread: the agent the grant answers, if one waits.
 async fn allow_main_pushes(
-    main_pushes: &MainPushes,
+    services: &Services,
+    iroh_auth: &rho_iroh_auth::IrohAuth,
+    caller: iroh::EndpointId,
     origin: ClientOrigin,
     AllowMainPushes {
         workset,
@@ -78,12 +95,75 @@ async fn allow_main_pushes(
     }: AllowMainPushes,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        origin == ClientOrigin::Network,
-        "main pushes are allowed only from a window that reaches this host over the network, \
-         never from this machine, where agents run"
+        may_grant(iroh_auth, caller, origin).await,
+        "{UNPAIRED_WINDOW}"
     );
-    main_pushes.allow(workset, repo, until).await;
+    let now = UnixMs::now();
+    let answered = services
+        .main_pushes
+        .allow(workset, repo.clone(), until, now)
+        .await;
+    let read = services.db.read();
+    let told = answered.map(|refusal| refusal.agent).into_iter().chain(
+        read.workset(workset)
+            .map(|head| head.agents)
+            .unwrap_or_default(),
+    );
+    let Some(thread) = told.filter_map(|agent| read.first_thread(agent)).next() else {
+        // No agent of the workset is in a thread: no one to tell.
+        return Ok(());
+    };
+    drop(read);
+    let text = format!(
+        "ship-it: main pushes allowed on {repo} for {}",
+        lasting(UnixMs(until.0.saturating_sub(now.0)))
+    );
+    services
+        .pool
+        .post_user(
+            uuid::Uuid::new_v4().as_u64_pair().0,
+            thread,
+            None,
+            Vec::new(),
+            vec![rho_agent_types::ContentPart::Text { text }],
+        )
+        .await?;
     Ok(())
+}
+
+/// Why a grant from a client this host does not take one from fails, and
+/// what makes it take one.
+const UNPAIRED_WINDOW: &str = "pair this window with this host first: run `rho` on the \
+                               host's machine and open the rho:// link it prints";
+
+/// Whether the client with key `caller`, which came from `origin`, is a
+/// window that may grant a lease: one over the network, or one the user
+/// paired for good, on this machine too. A key trusted only because it
+/// came over this machine's IPC socket is anyone's here, an agent's tools'
+/// as well.
+async fn may_grant(
+    iroh_auth: &rho_iroh_auth::IrohAuth,
+    caller: iroh::EndpointId,
+    origin: ClientOrigin,
+) -> bool {
+    origin == ClientOrigin::Network
+        || iroh_auth
+            .trusted_clients()
+            .await
+            .iter()
+            .any(|client| client.endpoint_id == caller)
+}
+
+/// A lease's length as the user says one: `30m`, `2h`, `2d`, to the
+/// nearest minute.
+fn lasting(length: UnixMs) -> String {
+    const DAY: u64 = 24 * 60;
+    let minutes = (length.0 + 30_000) / 60_000;
+    match minutes {
+        _ if minutes >= DAY && minutes % DAY == 0 => format!("{}d", minutes / DAY),
+        _ if minutes >= 60 && minutes % 60 == 0 => format!("{}h", minutes / 60),
+        _ => format!("{minutes}m"),
+    }
 }
 
 /// Answers one call with its handler's reply: the call names the reply's
@@ -126,7 +206,7 @@ where
         }
         Request::AllowMainPushes(call) => {
             respond(writer, call, |call| {
-                allow_main_pushes(&services.main_pushes, origin, call)
+                allow_main_pushes(services, iroh_auth, caller, origin, call)
             })
             .await
         }
@@ -435,39 +515,37 @@ mod tests {
 
 #[cfg(test)]
 mod main_push_tests {
-    use rho_agent_hosts::protocol::{AllowMainPushes, MainPushes as Heard, Repo};
+    use rho_agent_hosts::protocol::{MainPushes as Heard, Repo};
     use rho_agent_types::UnixMs;
     use rho_rpc::ClientOrigin;
     use rho_rpc::protocol::read_frame;
 
-    use super::{allow_main_pushes, serve_main_pushes};
+    use super::{lasting, may_grant, serve_main_pushes};
     use crate::main_pushes::MainPushes;
 
-    fn grant() -> AllowMainPushes {
-        AllowMainPushes {
-            workset: "0a1b2c3d4e5f".parse().unwrap(),
-            repo: Repo::parse("acme/rho").unwrap(),
-            until: UnixMs(UnixMs::now().0 + 3_600_000),
-        }
+    /// A client of this machine trusted for its connection alone, as an
+    /// agent's tools are, grants nothing; a window over the network does.
+    #[tokio::test]
+    async fn a_lease_cannot_come_from_a_tool_on_this_machine() {
+        let auth = rho_iroh_auth::IrohAuth::new(
+            rho_db::RhoDb::in_memory(),
+            iroh::SecretKey::generate().public(),
+        );
+        let tool = iroh::SecretKey::generate().public();
+        auth.trust_in_memory(tool).await;
+        assert!(!may_grant(&auth, tool, ClientOrigin::ThisMachine).await);
+        assert!(may_grant(&auth, tool, ClientOrigin::Network).await);
     }
 
-    /// A grant from this machine, where an agent's own tools connect, mints
-    /// nothing; a window over the network grants it.
-    #[tokio::test]
-    async fn a_lease_cannot_come_from_this_machine() {
-        let pushes = MainPushes::new(rho_db::RhoDb::in_memory());
-        let refused = allow_main_pushes(&pushes, ClientOrigin::ThisMachine, grant())
-            .await
-            .unwrap_err();
-        assert!(
-            refused.to_string().contains("never from this machine"),
-            "{refused}"
-        );
-        assert!(pushes.heard(UnixMs::now()).repos.is_empty());
-        allow_main_pushes(&pushes, ClientOrigin::Network, grant())
-            .await
-            .unwrap();
-        assert!(pushes.heard(UnixMs::now()).repos[0].lease_until.is_some());
+    /// The grant's word in the thread says the length the user picked,
+    /// though the call took a moment to arrive.
+    #[test]
+    fn a_lease_reads_as_the_user_said_it() {
+        let minute = 60_000;
+        assert_eq!(lasting(UnixMs(30 * minute - 900)), "30m");
+        assert_eq!(lasting(UnixMs(90 * minute)), "90m");
+        assert_eq!(lasting(UnixMs(120 * minute - 2_000)), "2h");
+        assert_eq!(lasting(UnixMs(2 * 24 * 60 * minute)), "2d");
     }
 
     /// A window hears what the host knows at once, and again when a lease
@@ -475,9 +553,11 @@ mod main_push_tests {
     #[tokio::test]
     async fn a_window_hears_each_change() {
         let pushes = std::sync::Arc::new(MainPushes::new(rho_db::RhoDb::in_memory()));
-        let grant = grant();
+        let workset = "0a1b2c3d4e5f".parse().unwrap();
+        let repo = Repo::parse("acme/rho").unwrap();
+        let until = UnixMs(UnixMs::now().0 + 3_600_000);
         pushes
-            .allow(grant.workset, grant.repo.clone(), grant.until)
+            .allow(workset, repo.clone(), until, UnixMs::now())
             .await;
         let (mut window, host) = tokio::io::duplex(4096);
         let (reader, writer) = tokio::io::split(host);
@@ -486,8 +566,8 @@ mod main_push_tests {
             tokio::spawn(async move { serve_main_pushes(&pushes, reader, writer).await })
         };
         let first: Heard = read_frame(&mut window).await.unwrap();
-        assert_eq!(first.repos[0].lease_until, Some(grant.until));
-        assert!(pushes.revoke(grant.workset, &grant.repo).await);
+        assert_eq!(first.repos[0].lease_until, Some(until));
+        assert!(pushes.revoke(workset, &repo).await);
         let second: Heard = read_frame(&mut window).await.unwrap();
         assert_eq!(second.repos[0].lease_until, None);
         drop(window);

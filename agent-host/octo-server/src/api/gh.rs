@@ -205,7 +205,7 @@ async fn rest(
             ("pulls", "merge" | "merge_async") => GitAccess::Protected,
             _ => GitAccess::Reach,
         };
-        if let Err(reason) = state.admit(&headers, owner, repo, access) {
+        if let Err(reason) = state.admit(&headers, owner, repo, access).await {
             return denied(&reason);
         }
     }
@@ -1744,15 +1744,14 @@ mod tests {
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let gate: crate::Gate = {
             let asked = asked.clone();
-            Arc::new(move |agent: Option<&str>, repo: &str, access| {
-                asked
-                    .lock()
-                    .unwrap()
-                    .push((agent.map(str::to_owned), repo.to_owned(), access));
-                match access {
-                    GitAccess::Protected => Err("main push needs allow main pushes".to_owned()),
-                    GitAccess::Reach => Ok(()),
-                }
+            Arc::new(move |agent, repo, access| {
+                asked.lock().unwrap().push((agent, repo, access));
+                Box::pin(async move {
+                    match access {
+                        GitAccess::Protected => Err("main push needs allow main pushes".to_owned()),
+                        GitAccess::Reach => Ok(()),
+                    }
+                })
             })
         };
         let (base, task) = serve(crate::router(

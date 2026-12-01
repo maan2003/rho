@@ -142,11 +142,11 @@ pub fn mark(targets: &[Target], now: UnixMs) -> Option<Mark> {
         .map(|at| Mark::Refused { at })
 }
 
-/// What `allow main pushes` does with `targets`, those of the thread in
-/// view (or every one known, off a thread).
+/// What `allow main pushes` does with targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// One workset and one repository, met in this thread alone: grant it.
+    /// One workset and one repository, met in the thread in view alone:
+    /// grant it.
     Grant(Target),
     /// Ask the user to pick or confirm, `default` first.
     Ask {
@@ -157,11 +157,26 @@ pub enum Choice {
     Nothing,
 }
 
+/// What a grant chooses among: the targets of the thread in view, or,
+/// off a thread or from one that meets no workset that reached a
+/// repository, every target known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Among {
+    Thread(ThreadId, Vec<Target>),
+    Everything(Vec<Target>),
+}
+
 /// The target a grant defaults to: the most recently refused, else the
-/// only one. It is granted at once when it is unambiguous: refused (or the
-/// only one there is) and in a workset no other thread shares. A shared
-/// workset is always confirmed, as are several targets with no refusal.
-pub fn choose(targets: Vec<Target>) -> Choice {
+/// only one. It is granted at once only when it is the thread in view's
+/// and unambiguous: refused (or the only one there is) in a workset no
+/// other thread shares. Anything else is confirmed: a shared workset,
+/// several targets with no refusal, and every target chosen from outside
+/// its thread, so a grant never reaches another thread's workset unasked.
+pub fn choose(among: Among) -> Choice {
+    let (thread, targets) = match among {
+        Among::Thread(thread, targets) => (Some(thread), targets),
+        Among::Everything(targets) => (None, targets),
+    };
     if targets.is_empty() {
         return Choice::Nothing;
     }
@@ -173,7 +188,7 @@ pub fn choose(targets: Vec<Target>) -> Choice {
         .map(|(_, at)| at);
     let default = refused.or((targets.len() == 1).then_some(0));
     match default {
-        Some(at) if targets[at].threads.len() <= 1 => {
+        Some(at) if thread.is_some_and(|thread| targets[at].threads == [thread]) => {
             Choice::Grant(targets.into_iter().nth(at).expect("chosen from them"))
         }
         default => Choice::Ask { targets, default },
@@ -211,8 +226,14 @@ mod tests {
     #[test]
     fn one_unshared_target_is_granted_directly() {
         let only = target(1, "acme/rho", &[1]);
-        assert_eq!(choose(vec![only.clone()]), Choice::Grant(only));
-        assert_eq!(choose(Vec::new()), Choice::Nothing);
+        assert_eq!(
+            choose(Among::Thread(thread(1), vec![only.clone()])),
+            Choice::Grant(only)
+        );
+        assert_eq!(
+            choose(Among::Thread(thread(1), Vec::new())),
+            Choice::Nothing
+        );
     }
 
     /// Of several, the one refused last is the default, and granted at
@@ -225,7 +246,7 @@ mod tests {
         last.refused_at = Some(UnixMs(20));
         let never = target(2, "acme/site", &[1]);
         assert_eq!(
-            choose(vec![first, never, last.clone()]),
+            choose(Among::Thread(thread(1), vec![first, never, last.clone()])),
             Choice::Grant(last)
         );
     }
@@ -235,7 +256,7 @@ mod tests {
     fn several_repos_ask() {
         let targets = vec![target(1, "acme/rho", &[1]), target(2, "acme/docs", &[1])];
         assert_eq!(
-            choose(targets.clone()),
+            choose(Among::Thread(thread(1), targets.clone())),
             Choice::Ask {
                 targets,
                 default: None
@@ -250,9 +271,32 @@ mod tests {
         let mut shared = target(1, "acme/rho", &[1, 2]);
         shared.refused_at = Some(UnixMs(5));
         assert_eq!(
-            choose(vec![shared.clone()]),
+            choose(Among::Thread(thread(1), vec![shared.clone()])),
             Choice::Ask {
                 targets: vec![shared],
+                default: Some(0)
+            }
+        );
+    }
+
+    /// From outside a thread, even one refused target in one thread is
+    /// confirmed, not granted: the user may not know which thread's
+    /// workset it is. A workset met in no thread is confirmed too.
+    #[test]
+    fn a_grant_from_outside_the_thread_always_asks() {
+        let mut theirs = target(1, "acme/rho", &[2]);
+        theirs.refused_at = Some(UnixMs(5));
+        let ask = Choice::Ask {
+            targets: vec![theirs.clone()],
+            default: Some(0),
+        };
+        assert_eq!(choose(Among::Everything(vec![theirs.clone()])), ask);
+        let mut nowhere = theirs;
+        nowhere.threads.clear();
+        assert_eq!(
+            choose(Among::Thread(thread(2), vec![nowhere.clone()])),
+            Choice::Ask {
+                targets: vec![nowhere],
                 default: Some(0)
             }
         );
