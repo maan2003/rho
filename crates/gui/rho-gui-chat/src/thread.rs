@@ -2413,7 +2413,8 @@ fn mock_event(origin: Origin, payload: MockPayload, cause: MockCause) -> MockEve
 
 /// Sends what a mock said to its host, which hands it to the agent that
 /// wrote the mock. Nothing waits for it: an event that cannot go now is
-/// echoed as not sent, as is a refusal.
+/// echoed as not sent, as is a refusal, with the host's reason, such as
+/// `mock: not sent · its agent is gone`.
 fn talk_back(
     frame: Frame,
     mailbox: Signal<Mailbox>,
@@ -2433,7 +2434,7 @@ fn talk_back(
     };
     spawn(async move {
         if let Err(error) = answer.await {
-            frame.echo(format!("mock: {error:#}"));
+            frame.echo(format!("mock: not sent · {error:#}"));
         }
     });
 }

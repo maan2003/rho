@@ -585,41 +585,33 @@ pub(super) fn record_agent_post(
 /// event, so a caller cannot put words in an agent's input in the name of
 /// a message that never ran a mock.
 fn mock_input(read: &rho_db::ReadTxn, event: &MockEvent) -> anyhow::Result<(AgentId, String)> {
+    // Each refusal reaches the user as an echo (`mock: not sent · …`), so
+    // it names the mock's message by what it is to them, not by its id.
     let id = event.island.message;
-    let message = read
-        .message(id)
-        .with_context(|| format!("no message #{}", id.0.0))?;
+    let message = read.message(id).context("its message is gone")?;
     let Address::Agent(author) = message.from else {
-        anyhow::bail!("message #{} is no agent's: its mock is read-only", id.0.0);
+        anyhow::bail!("its message is not an agent's: the mock is read-only");
     };
     anyhow::ensure!(
         matches!(message.voice, Voice::Message | Voice::Flash),
-        "message #{} is not to the user",
-        id.0.0
+        "its message is not to you"
     );
     anyhow::ensure!(
         !matches!(
             message.revision,
             Revision::Deleted | Revision::TakenBack { .. }
         ),
-        "message #{} is gone",
-        id.0.0
+        "its message was taken back"
     );
     anyhow::ensure!(
         message.version().0 == event.island.version,
-        "message #{} changed since its mock ran",
-        id.0.0
+        "its message changed since the mock ran"
     );
     anyhow::ensure!(
         rho_chat::markdown::has_island(&message.text()),
-        "message #{} holds no mock",
-        id.0.0
+        "its message holds no mock"
     );
-    anyhow::ensure!(
-        read.agent(author).is_some(),
-        "the agent of #{} is gone",
-        id.0.0
-    );
+    anyhow::ensure!(read.agent(author).is_some(), "its agent is gone");
     let thread = read.mail_thread(&message);
     let text = format!(
         "[#{} mock event from your message #{}. Your mock's script sent it; it is no reply, \
@@ -1009,10 +1001,13 @@ mod tests {
         );
 
         for (refused, why) in [
-            (event(mine), "read-only"),
-            (event(to_b), "not to the user"),
-            (event(orphan), "is gone"),
-            (event(plain), "holds no mock"),
+            (
+                event(mine),
+                "its message is not an agent's: the mock is read-only",
+            ),
+            (event(to_b), "its message is not to you"),
+            (event(orphan), "its agent is gone"),
+            (event(plain), "its message holds no mock"),
             (
                 MockEvent {
                     island: MessageVersion {
@@ -1021,7 +1016,7 @@ mod tests {
                     },
                     ..event(edited)
                 },
-                "changed since",
+                "its message changed since the mock ran",
             ),
             (
                 MockEvent {
@@ -1031,11 +1026,12 @@ mod tests {
                     },
                     ..event(from_a)
                 },
-                "no message",
+                "its message is gone",
             ),
         ] {
-            let error = mock_input(&read, &refused).unwrap_err().to_string();
-            assert!(error.contains(why), "{error}");
+            // The user reads it in an echo: the whole of it, no id.
+            let error = format!("{:#}", mock_input(&read, &refused).unwrap_err());
+            assert_eq!(error, why);
         }
         assert_eq!(mock_input(&read, &event(edited)).unwrap().0, a);
         assert_eq!(read.mail_head(), head, "nothing is written to the chat");
