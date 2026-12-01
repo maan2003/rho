@@ -586,10 +586,6 @@ pub fn write_installation(brave_config: &Path, extension: &Path, executable: &Pa
         include_str!("../extension/content-script.js"),
     )?;
     fs::write(
-        extension.join("VIMFX-LICENSE-MIT"),
-        include_str!("../extension/VIMFX-LICENSE-MIT"),
-    )?;
-    fs::write(
         extension.join("parking.html"),
         include_str!("../extension/parking.html"),
     )?;
@@ -784,38 +780,23 @@ mod tests {
         let manifest: Value =
             serde_json::from_slice(&fs::read(extension.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["manifest_version"], 3);
-        assert_eq!(manifest["content_scripts"][0]["run_at"], "document_start");
-        assert_eq!(manifest["content_scripts"][0]["all_frames"], true);
+        // Pages get no key layer: `INS` passes every key to the site.
         assert!(
             manifest["permissions"]
                 .as_array()
                 .unwrap()
-                .contains(&Value::String("clipboardWrite".into()))
+                .iter()
+                .all(|p| p != "clipboardWrite")
         );
         let worker = fs::read_to_string(extension.join("service-worker.js")).unwrap();
         assert!(worker.contains("chrome.rhoPrivate"));
-        assert!(worker.contains("reload-all-force"));
         assert!(!worker.contains("chrome.tabGroups"));
-        assert!(!worker.contains("fallbackTabKey"));
-        assert!(!worker.contains("onCommand"));
-        assert!(!worker.contains("completeHints"));
+        assert!(!worker.contains("rho-browser-command"));
         let content = fs::read_to_string(extension.join("content-script.js")).unwrap();
-        assert!(content.contains("addEventListener(\"keydown\", onKeyDown, true)"));
-        assert!(content.contains("const INPUT_TIMEOUT_MS = 2000"));
-        assert!(content.contains("class ScrollableElements"));
-        assert!(content.contains("function scrollTarget()"));
-        assert!(content.contains("const behavior = \"smooth\""));
-        assert!(content.contains("enteredText"));
-        assert!(content.contains("VimFx parity TODO(rhoPrivate.vim.caret)"));
-        assert!(!content.contains("function handleCaretKey(event)"));
-        assert!(content.contains("VimFx parity TODO(rhoPrivate.vim.find)"));
-        assert!(!content.contains("function updateFindMatches()"));
-        assert!(content.contains("function toggleComplementaryHints()"));
-        assert!(content.contains("function jumpToScrollMark(key)"));
-        assert!(content.contains("VIMFX PARITY TODO(rhoPrivate.vim)"));
-        assert!(!content.contains("__rhoHandleCommand"));
-        assert!(!content.contains("__rhoComponentController"));
-        assert!(extension.join("VIMFX-LICENSE-MIT").is_file());
+        assert!(content.contains("rho-frame-telemetry"));
+        assert!(content.contains("rho-visibility"));
+        assert!(!content.contains("keydown"));
+        assert!(!content.contains("preventDefault"));
     }
 
     #[test]

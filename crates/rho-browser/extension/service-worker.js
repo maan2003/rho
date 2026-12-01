@@ -417,46 +417,6 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (
     sender.id !== chrome.runtime.id ||
-    !sender.tab?.active ||
-    (sender.documentLifecycle && sender.documentLifecycle !== "active") ||
-    message?.type !== "rho-browser-command"
-  ) return;
-  switch (message.command) {
-    // VIMFX PARITY TODO(rhoPrivate.vim): Chromium's extension API only moves
-    // one history entry. Replace these with historyGo(tabId, signedCount) when
-    // the Brave fork exposes its NavigationController through the fixed
-    // component-extension API.
-    // case "back": return chrome.rhoPrivate.vim.historyGo(
-    //   sender.tab.id, -Math.max(1, message.count || 1));
-    // case "forward": return chrome.rhoPrivate.vim.historyGo(
-    //   sender.tab.id, Math.max(1, message.count || 1));
-    case "back": return chrome.tabs.goBack(sender.tab.id);
-    case "forward": return chrome.tabs.goForward(sender.tab.id);
-    case "reload": return chrome.tabs.reload(sender.tab.id);
-    case "reload-force": return chrome.tabs.reload(sender.tab.id, { bypassCache: true });
-    case "reload-all": return Promise.all(
-      [...tabPages.keys()].map((tabId) => chrome.tabs.reload(tabId).catch(() => {})),
-    );
-    case "reload-all-force": return Promise.all(
-      [...tabPages.keys()].map((tabId) => chrome.tabs.reload(
-        tabId,
-        { bypassCache: true },
-      ).catch(() => {})),
-    );
-    case "stop-all": return Promise.all(
-      [...tabPages.keys()].map((tabId) => chrome.tabs.sendMessage(
-        tabId,
-        { type: "rho-vim-stop" },
-        { frameId: 0 },
-      ).catch(() => {})),
-    );
-    default: return undefined;
-  }
-});
-
-chrome.runtime.onMessage.addListener((message, sender) => {
-  if (
-    sender.id !== chrome.runtime.id ||
     message?.type !== "rho-frame-telemetry" ||
     !sender.tab
   ) return;
