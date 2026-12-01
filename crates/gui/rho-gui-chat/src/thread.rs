@@ -404,12 +404,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 &Zoned::now(),
             );
             let zone = match which {
-                ThreadKey::Unsent(unsent) => {
-                    match mailbox.read().unsent(unsent).map(|unsent| unsent.state) {
-                        Some(UnsentState::Sending(_)) => Some("sending"),
-                        _ => Some("unsent"),
-                    }
-                }
+                ThreadKey::Unsent(unsent) => Some(
+                    (mailbox.read().unsent(unsent))
+                        .map_or(UnsentState::Writing, |unsent| unsent.state)
+                        .word(),
+                ),
                 ThreadKey::Local(_) if editing().is_some() => Some("editing"),
                 _ => None,
             };

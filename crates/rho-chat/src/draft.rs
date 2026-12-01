@@ -183,6 +183,18 @@ pub enum UnsentState {
     Sending(EndpointId),
 }
 
+impl UnsentState {
+    /// What the thread's title row and its row in `Places` say of it:
+    /// `unsent` while written, `queued` once sent until its host has it
+    /// (`chat.flow Start a thread`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Writing => "unsent",
+            Self::Sending(_) => "queued",
+        }
+    }
+}
+
 impl Unsent {
     /// A thread opened now, its draft holding `carried`.
     pub fn new(carried: String, origin: Option<ThreadId>, under: Option<ThreadId>) -> Self {

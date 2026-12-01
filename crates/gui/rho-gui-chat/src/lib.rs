@@ -597,10 +597,9 @@ fn find(mailbox: &Mailbox, marks: &Marks, locals: &local::Locals, rows: &mut Row
                 // Sent, it waits for its host to have it.
                 status: Some(
                     match (unsent.state, &unsent.refused) {
-                        (rho_chat::draft::UnsentState::Sending(_), _) => "queued",
                         // Its host refused it: written again, it goes.
-                        (_, Some(_)) => "failed",
-                        (rho_chat::draft::UnsentState::Writing, None) => "unsent",
+                        (rho_chat::draft::UnsentState::Writing, Some(_)) => "failed",
+                        (state, _) => state.word(),
                     }
                     .to_owned(),
                 ),
