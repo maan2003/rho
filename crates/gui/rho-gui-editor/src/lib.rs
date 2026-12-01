@@ -116,8 +116,9 @@ impl Options {
 }
 
 /// How [`line_spans`] marks a stretch of the words: `Marked` for a
-/// `:token` that acts (`design.marked`), `Attention` for one nothing knows
-/// (`design.attention`).
+/// `:token` that acts, `design.marked` with `design.emphasis` weight, as
+/// the user's own words around it are `design.marked` too; `Attention`
+/// for one that does not act (`design.attention`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ink {
     Marked,
@@ -139,6 +140,7 @@ pub fn line_spans(text: &str, marks: &[(Range<usize>, Ink)]) -> Vec<Vec<StyledSp
                 range: range.start.max(start) - start..range.end.min(end) - start,
                 style: SpanStyle {
                     foreground: Some(look::ink(*ink)),
+                    bold: *ink == Ink::Marked,
                     ..SpanStyle::default()
                 },
             });
@@ -909,6 +911,10 @@ mod tests {
             spans[0][0].style.foreground, spans[1][0].style.foreground,
             "known and unknown differ"
         );
+        // The Draft's own words are marked too: a token that acts stands
+        // out from them by its weight.
+        assert!(spans[0][0].style.bold, "a known token has emphasis");
+        assert!(!spans[1][0].style.bold);
         // One across a line break is on both.
         let across = line_spans("ab\ncd", &[(1..4, Ink::Marked)]);
         let ranges: Vec<Vec<_>> = across
