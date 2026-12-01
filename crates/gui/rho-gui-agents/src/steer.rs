@@ -591,11 +591,11 @@ fn set_runtime(frame: Frame, model: Model, agent: AgentId, typed: Option<String>
             let needle = line.trim().to_ascii_lowercase();
             choices
                 .iter()
-                .filter(|runtime| runtime.contains(&needle))
-                .map(|runtime| Answer {
+                .filter(|(runtime, word)| runtime.contains(&needle) || word.contains(&needle))
+                .map(|(runtime, word)| Answer {
                     keys: String::new(),
                     text: runtime.clone(),
-                    word: String::new(),
+                    word: word.clone(),
                     key: runtime.clone(),
                     ..Default::default()
                 })

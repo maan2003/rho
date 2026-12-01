@@ -30,22 +30,33 @@ pub fn unreachable(status: Option<&HostStatus>) -> Option<&'static str> {
     }
 }
 
-/// The other kind is offered only where no conversation would be lost.
-/// The runtime already in use is not a change. The host's order puts its
-/// usual runtimes first.
+/// The runtimes an agent may switch to, each with a word on what it is
+/// (`claude · high effort · host default`). The other kind is offered
+/// only where no conversation would be lost. The runtime already in use
+/// is not a change. The host's order puts its usual runtimes first.
 pub fn switchable(
     catalogue: &RuntimeCatalogue,
     kind: RuntimeKind,
     current: &str,
     can_change_kind: bool,
-) -> Vec<String> {
+) -> Vec<(String, String)> {
+    let default = catalogue.default_runtime();
     catalogue
         .choices
         .iter()
         .filter(|choice| choice.kind == kind || can_change_kind)
-        .map(|choice| choice.label.as_str())
-        .filter(|label| *label != current)
-        .map(str::to_owned)
+        .filter(|choice| choice.label.as_str() != current)
+        .map(|choice| {
+            let runs_on = match choice.kind {
+                RuntimeKind::Rho => "rho",
+                RuntimeKind::Claude => "claude",
+            };
+            let mut word = format!("{runs_on} · {} effort", choice.label.effort());
+            if default == Some(&choice.label) {
+                word.push_str(" · host default");
+            }
+            (choice.label.label(), word)
+        })
         .collect()
 }
 
@@ -131,14 +142,24 @@ mod tests {
         }
     }
 
+    /// The runtimes offered, by label.
+    fn labels(offered: Vec<(String, String)>) -> Vec<String> {
+        offered.into_iter().map(|(label, _)| label).collect()
+    }
+
     #[test]
     fn the_runtime_prompt_offers_the_hosts_runtimes_of_the_agents_kind() {
         assert_eq!(
-            switchable(&catalogue(), RuntimeKind::Claude, "opus-high", false),
+            labels(switchable(
+                &catalogue(),
+                RuntimeKind::Claude,
+                "opus-high",
+                false
+            )),
             ["sonnet-low"]
         );
         assert_eq!(
-            switchable(&catalogue(), RuntimeKind::Rho, "sol-low", false),
+            labels(switchable(&catalogue(), RuntimeKind::Rho, "sol-low", false)),
             ["sol-high"]
         );
     }
@@ -146,8 +167,30 @@ mod tests {
     #[test]
     fn a_stopped_agent_without_history_can_choose_another_kind() {
         assert_eq!(
-            switchable(&catalogue(), RuntimeKind::Claude, "opus-high", true),
+            labels(switchable(
+                &catalogue(),
+                RuntimeKind::Claude,
+                "opus-high",
+                true
+            )),
             ["sol-high", "sol-low", "sonnet-low"]
+        );
+    }
+
+    /// Each runtime offered says what runs it and how hard it thinks, and
+    /// the host's default says so: the host's first, not this build's.
+    #[test]
+    fn each_runtime_offered_says_what_it_is() {
+        assert_eq!(
+            switchable(&catalogue(), RuntimeKind::Rho, "opus-high", true),
+            [
+                (
+                    "sol-high".to_owned(),
+                    "rho · high effort · host default".to_owned()
+                ),
+                ("sol-low".to_owned(), "rho · low effort".to_owned()),
+                ("sonnet-low".to_owned(), "claude · low effort".to_owned()),
+            ]
         );
     }
 }
