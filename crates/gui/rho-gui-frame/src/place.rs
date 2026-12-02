@@ -2,7 +2,8 @@
 //! visited, most recent first, the one in view at the front, kept across a
 //! restart so the window opens where they left it. After a cold return (no
 //! input for ten minutes) it opens on the desk, with that place right
-//! behind it.
+//! behind it. The desk is a place only while in view: `tab` reaches it,
+//! and it never takes a recent place's slot.
 //!
 //! The rows are the ones every rho-gui on this device kept, in their
 //! format: `Saved` and `SavedPlace` are known on disk by these type names.
@@ -96,7 +97,8 @@ fn desk() -> Address {
 
 /// The places to open with, most recent first: those the last run left
 /// that `opens` still takes, behind the desk after a cold return. The
-/// desk is always among them; `first` is in view when nothing was kept.
+/// desk is among them only in view, never one to go back to; `first` is
+/// in view when nothing was kept.
 pub(crate) fn load(
     db: &RhoDb,
     first: Address,
@@ -121,12 +123,13 @@ pub(crate) fn load(
             places.push(address);
         }
     }
+    // The desk is among the places only while in view: in view when the
+    // last window closed, after a cold return, or with nothing else kept.
     let cold = last_input.is_none_or(|last| is_cold(last.duration_until(now)));
-    if cold || places.is_empty() {
-        places.retain(|held| *held != desk());
+    let on_desk = places.first() == Some(&desk());
+    places.retain(|held| *held != desk());
+    if cold || on_desk || places.is_empty() {
         places.insert(0, desk());
-    } else if !places.contains(&desk()) {
-        places.push(desk());
     }
     places
 }
@@ -337,22 +340,26 @@ mod tests {
         });
     }
 
-    /// What the window before this one left: its desk is this one's, a
-    /// place no system opens any more is left out, and the order holds.
+    /// What the window before this one left: a place no system opens any
+    /// more is left out, and the order holds. The desk behind the place in
+    /// view is no place to go back to; in view, its desk is this one's.
     #[test]
     fn a_warm_return_opens_where_the_last_window_was() {
         let db = RhoDb::in_memory();
         // Whole milliseconds, as the row keeps it: the boundary is exact.
         let now = Timestamp::from_millisecond(Timestamp::now().as_millisecond()).unwrap();
+        let warm = Some(now - SignedDuration::from_mins(10));
         write(
             &db,
             &["thread:a/2", "browser:7", "frame:desk", "thread:a/1"],
-            Some(now - SignedDuration::from_mins(10)),
+            warm,
         );
         let places = load(&db, desk(), now, |address| address.kind() == "thread");
+        assert_eq!(places, vec![address("thread:a/2"), address("thread:a/1")]);
+        write(&db, &["frame:desk", "thread:a/2", "thread:a/1"], warm);
         assert_eq!(
-            places,
-            vec![address("thread:a/2"), desk(), address("thread:a/1")]
+            load(&db, desk(), now, |_| true),
+            vec![desk(), address("thread:a/2"), address("thread:a/1")]
         );
     }
 
@@ -383,11 +390,11 @@ mod tests {
         assert!(is_cold(ten + SignedDuration::from_millis(1)));
     }
 
-    /// A record without the desk, or with an address this build cannot
-    /// read, still has the desk, at the oldest end; with no input ever
-    /// recorded, the return is cold.
+    /// An address this build cannot read is left out, and a warm return
+    /// adds no desk behind the place in view; with nothing kept, or no
+    /// input ever recorded, the return is cold and the desk is in view.
     #[test]
-    fn the_desk_is_always_among_the_places() {
+    fn the_desk_is_a_place_only_in_view() {
         let db = RhoDb::in_memory();
         let now = Timestamp::now();
         write(
@@ -397,7 +404,13 @@ mod tests {
         );
         assert_eq!(
             load(&db, desk(), now, |_| true),
-            vec![address("note:n"), address("thread:a/1"), desk()]
+            vec![address("note:n"), address("thread:a/1")]
+        );
+        write(&db, &["note:n"], Some(now - SignedDuration::from_mins(1)));
+        assert_eq!(
+            load(&db, desk(), now, |_| false),
+            vec![desk()],
+            "nothing kept opens"
         );
         let db = RhoDb::in_memory();
         write(&db, &["note:n", "thread:a/1"], None);

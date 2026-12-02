@@ -1185,6 +1185,85 @@ mod tests {
         });
     }
 
+    /// The desk never takes a recent place's slot: from thread A, `tab`
+    /// to the desk and `tab` back, then `space f` and `enter` on the blank
+    /// line flips to B, the place before A, never back to the desk; the
+    /// desk is among the places only while in view (`window.Places`).
+    #[test]
+    fn the_desk_never_takes_a_recent_slot() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut dom, frame) = open();
+        let [first, b, a] = ["a", "bare", "clock"].map(|key| Address::new("blank", key));
+        let desk = Address::new(crate::DESK, "");
+        dom.in_runtime(|| {
+            frame.open(b.clone());
+            frame.open(a.clone());
+        });
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        let take = |dom: &VirtualDom, key: Rc<KeyboardData>| dom.in_runtime(|| frame.take(&key));
+        take(&dom, press(Key::Named(NamedKey::Escape)));
+        take(&dom, press(Key::Named(NamedKey::Tab)));
+        assert_eq!(dom.in_runtime(|| frame.here()), Some(desk.clone()));
+        assert_eq!(
+            dom.in_runtime(|| frame.recent()),
+            [desk.clone(), a.clone(), b.clone(), first.clone()],
+            "in view, the desk is the front"
+        );
+        take(&dom, press(Key::Named(NamedKey::Tab)));
+        assert_eq!(dom.in_runtime(|| frame.here()), Some(a.clone()));
+        assert_eq!(
+            dom.in_runtime(|| frame.recent()),
+            [a.clone(), b.clone(), first.clone()],
+            "left, the desk is no recent place"
+        );
+        dom.render_immediate_to_vec();
+        take(&dom, press(Key::Character(" ".to_owned())));
+        take(&dom, press(Key::Character("f".to_owned())));
+        for _ in 0..20 {
+            let rows = dom.in_scope(ScopeId::APP, || {
+                (frame.asking().expect("places asks").prompt.answers)("")
+            });
+            if !rows.is_empty() {
+                break;
+            }
+            runtime.block_on(async {
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+            });
+            dom.render_immediate_to_vec();
+        }
+        take(&dom, press(Key::Named(NamedKey::Enter)));
+        assert_eq!(dom.in_runtime(|| frame.here()), Some(b.clone()));
+        assert!(!dom.in_runtime(|| frame.recent()).contains(&desk));
+        // By name, `desk` still finds it.
+        dom.in_scope(ScopeId::APP, || {
+            frame.places();
+            crate::Line::start(&use_context::<TypedLine>(), "desk");
+        });
+        let mut rows = Vec::new();
+        for _ in 0..20 {
+            rows = dom.in_scope(ScopeId::APP, || {
+                (frame.asking().expect("places asks").prompt.answers)("desk")
+            });
+            if rows.iter().any(|row| row.text == "desk") {
+                break;
+            }
+            runtime.block_on(async {
+                let wait = dom.wait_for_work();
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(20), wait).await;
+            });
+            dom.render_immediate_to_vec();
+        }
+        assert_eq!(
+            rows.first().map(|row| row.text.as_str()),
+            Some("desk"),
+            "{:?}",
+            rows.iter().map(|row| &row.text).collect::<Vec<_>>()
+        );
+    }
+
     /// Coming back to a place brings its screen back as it was left, the
     /// same hold; a place closed and opened again is a fresh screen.
     #[test]

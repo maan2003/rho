@@ -621,6 +621,12 @@ impl Frame {
                 None => Place::new(address.clone()),
             };
             recent.insert(0, place);
+            // The desk is no place to go back to: it is among the places
+            // only while in view, and `tab` and its name reach it from
+            // anywhere (`window.Places`).
+            if let Some(at) = (recent.iter().skip(1)).position(|held| held.address.kind() == DESK) {
+                recent.remove(at + 1);
+            }
         });
         self.keep_heres();
         if let Some(here) = self.here_of(&address) {
