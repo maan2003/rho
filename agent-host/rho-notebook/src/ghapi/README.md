@@ -4,8 +4,8 @@ Based on [ghapi](https://github.com/AnswerDotAI/ghapi) 2.1.5,
 [`81b28a5`](https://github.com/AnswerDotAI/ghapi/commit/81b28a5325b311e9878a676a57fef801093242f6)
 (Apache-2.0; see `LICENSE`).
 
-`gh_spec.json` contains complete, unmodified upstream metadata for 134 REST
-operations: 91 reads and 43 writes. It also defines Octo-only
+`gh_spec.json` contains complete, unmodified upstream metadata for 135 REST
+operations: 92 reads and 43 writes. It also defines Octo-only
 `pulls.review_decision`, `pulls.set_draft`, and `pulls.merge_queue_entry`
 helpers backed by fixed, typed GraphQL operations.
 
@@ -14,6 +14,13 @@ issue labels/assignees/field values/dependencies/sub-issues, and reactions
 on issues and issue/review comments. Reads also cover repository discovery,
 metadata, contents, commits/comparisons, branches/tags, Git objects/refs,
 releases/assets metadata, and workflow/run/attempt/artifact metadata.
+The token account's notifications are listed
+(`activity.list_notifications_for_authenticated_user`), never marked read or
+done: while the token is a person's, that would change their own inbox. Octo
+relays `If-Modified-Since`, `Last-Modified` and GitHub's `X-Poll-Interval`, so a
+poller pays nothing for an unchanged inbox and waits as long as GitHub asks.
+Every agent on the host can read the whole list, a person's included; routing
+notifications to agents is the workset policy's job.
 Actions writes are the three CI reruns and workflow dispatch of workflows
 their repository marks for agents.
 
