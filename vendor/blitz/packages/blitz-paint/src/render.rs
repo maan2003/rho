@@ -8,7 +8,7 @@ mod mask;
 use blitz_dom::CopyStyleGetters;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::kurbo_css::CssBox;
 use crate::blend::convert_blend_mode;
@@ -921,13 +921,20 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
     }
 }
 
+pub(super) static RHO_BACKGROUND_COLUMNS: LazyLock<style::Atom> =
+    LazyLock::new(|| style::Atom::from("rho-background-columns"));
+static RHO_SCROLL_MARKS: LazyLock<style::Atom> =
+    LazyLock::new(|| style::Atom::from("rho-scroll-marks"));
+static RHO_COLUMN_PIPS: LazyLock<style::Atom> =
+    LazyLock::new(|| style::Atom::from("rho-column-pips"));
+
 /// A context of loaded and hot data to draw the element from
 /// The lengths a custom property of `style` holds, as CSS px: `None` unless it holds only
 /// lengths in `px`, one or more.
-fn custom_lengths(style: &ComputedValues, name: &str) -> Option<Vec<f64>> {
+fn custom_lengths(style: &ComputedValues, name: &style::Atom) -> Option<Vec<f64>> {
     let value = style
         .custom_properties()
-        .get_for_cssom(&style::Atom::from(name))
+        .get_for_cssom(name)
         .and_then(|value| value.as_universal())?;
     let lengths: Option<Vec<f64>> = value
         .css
@@ -1138,7 +1145,7 @@ impl ElementCx<'_, '_> {
         };
         let Some(value) = styles
             .custom_properties()
-            .get_for_cssom(&style::Atom::from("rho-scroll-marks"))
+            .get_for_cssom(&RHO_SCROLL_MARKS)
             .and_then(|value| value.as_universal())
         else {
             return;
@@ -1244,7 +1251,7 @@ impl ElementCx<'_, '_> {
         if columns.column_count < 2 {
             return;
         }
-        let Some(lengths) = custom_lengths(&self.style, "rho-column-pips") else {
+        let Some(lengths) = custom_lengths(&self.style, &RHO_COLUMN_PIPS) else {
             return;
         };
         let [width, height, gap, offset] = lengths[..] else {

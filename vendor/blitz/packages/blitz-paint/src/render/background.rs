@@ -146,16 +146,23 @@ impl ElementCx<'_, '_> {
         }
         // The canvas already paints this element's background color.
         if self.context.canvas_background_node_id != Some(self.node.id) {
-            match self.reach_of_columns() {
-                Some(frame) => {
-                    let shape = match background_clip {
-                        BoxModelBox::BorderBox => frame.border_box_shape(),
-                        BoxModelBox::PaddingBox => frame.padding_box_shape(),
-                        BoxModelBox::ContentBox => frame.content_box_shape(),
-                    };
-                    self.draw_solid_bg(scene, &shape);
+            let current_color = self.style.clone_color();
+            let bg_color = bg_styles
+                .background_color
+                .resolve_to_absolute(&current_color)
+                .as_srgb_color();
+            if bg_color != Color::TRANSPARENT {
+                match self.reach_of_columns() {
+                    Some(frame) => {
+                        let shape = match background_clip {
+                            BoxModelBox::BorderBox => frame.border_box_shape(),
+                            BoxModelBox::PaddingBox => frame.padding_box_shape(),
+                            BoxModelBox::ContentBox => frame.content_box_shape(),
+                        };
+                        self.draw_solid_bg(scene, bg_color, &shape);
+                    }
+                    None => self.draw_solid_bg(scene, bg_color, &background_clip_path),
                 }
-                None => self.draw_solid_bg(scene, &background_clip_path),
             }
         }
 
@@ -402,7 +409,7 @@ impl ElementCx<'_, '_> {
     /// rho extension, as CSS sizes a box from its own width only; a custom property, as Stylo
     /// parses only standard ones.
     fn reach_of_columns(&self) -> Option<CssBox> {
-        let pad = super::custom_lengths(&self.style, "rho-background-columns")?;
+        let pad = super::custom_lengths(&self.style, &super::RHO_BACKGROUND_COLUMNS)?;
         let [pad] = pad[..] else {
             return None;
         };
@@ -432,24 +439,15 @@ impl ElementCx<'_, '_> {
         Some(frame)
     }
 
-    fn draw_solid_bg(&self, scene: &mut impl PaintScene, shape: &impl Shape) {
-        let current_color = self.style.clone_color();
-        let background_color = &self.style.get_background().background_color;
-        let bg_color = background_color
-            .resolve_to_absolute(&current_color)
-            .as_srgb_color();
-
-        if bg_color != Color::TRANSPARENT {
-            // Fill the color
-            scene.fill(
-                Fill::NonZero,
-                self.transform,
-                bg_color,
-                None,
-                shape,
-                AntiAliasing::Enabled,
-            );
-        }
+    fn draw_solid_bg(&self, scene: &mut impl PaintScene, bg_color: Color, shape: &impl Shape) {
+        scene.fill(
+            Fill::NonZero,
+            self.transform,
+            bg_color,
+            None,
+            shape,
+            AntiAliasing::Enabled,
+        );
     }
 
     /// Whether the layer is positioned against the viewport
