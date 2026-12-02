@@ -82,7 +82,7 @@ pub(crate) struct Desk {
     pub(crate) focus: Signal<DealerFocus>,
     /// What the status bar says of the focus while it holds, as of the
     /// last rank: a quiet's minutes count down.
-    focus_note: Signal<Option<String>>,
+    pub(crate) focus_note: Signal<Option<String>>,
     /// What every system claims, as they last said it.
     claimed: CopyValue<Claimed>,
     /// How many hands have been asked of the rank's thread.

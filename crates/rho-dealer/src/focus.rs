@@ -1,6 +1,8 @@
 //! Dealer focus (`deal.Card.set dealer focus`): what the deal and the
-//! chime answer to for a while. Desk is one global glance and
-//! never narrows; only what deals and what signals does.
+//! chime answer to for a while. Desk is one global glance and never
+//! narrows to a label; only what deals and what signals does. A quiet
+//! holds what waits back from the Desk too, which says only how long it
+//! holds.
 //!
 //! The focus is a device's, kept with where the user was, since it says
 //! how the user is working here and now and not anything about a card.

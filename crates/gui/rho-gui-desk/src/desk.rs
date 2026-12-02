@@ -1,7 +1,8 @@
 //! The desk (`desk.Desk`): what waits in the dealer's hand, as a
 //! read-only sheet of one-line rows, card 1 on row 1, under its own name
 //! and count in the top-left corner. It is a glance: no cursor and no
-//! selected row. The deal walks the cards, and a click opens a row.
+//! selected row. The deal walks the cards, and a click opens a row. In a
+//! quiet it shows none of them, only how long the quiet holds.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -40,19 +41,20 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
         });
         *kept.borrow_mut() = Some(rows);
     }
-    let DeskRows {
-        wait_count,
-        skipped,
-        waiting,
-        overflow,
-    } = kept.borrow().clone().unwrap_or_default();
-    // What a skip holds out of the rows, said quietly beside them; while
-    // the mail is still being read, how many wait is not known yet.
-    let count = match (*desk.reading.read(), skipped) {
-        (true, _) => "reading…".to_owned(),
-        (false, 0) => format!("{wait_count} wait"),
-        (false, skipped) => format!("{wait_count} wait · {skipped} skipped"),
+    // A quiet holds what waits back from the desk too: its note says how
+    // long, as the status bar does, and changes as it counts down or ends.
+    let quiet = {
+        let _ = desk.focus_note.read();
+        desk.focus.read().quiet_left(jiff::Timestamp::now())
     };
+    let (count, rows) = shown(
+        kept.borrow().clone().unwrap_or_default(),
+        *desk.reading.read(),
+        quiet,
+    );
+    let DeskRows {
+        waiting, overflow, ..
+    } = rows;
     let frame = desk.frame;
     rsx! {
         style { {CSS} }
@@ -77,6 +79,24 @@ pub(crate) fn DeskScreen(props: ScreenProps) -> Element {
             }
         }
     }
+}
+
+/// What the desk says beside its name, and the rows it shows of `rows`.
+/// In a quiet it shows none, only how long the quiet holds (`quiet 45m`):
+/// what waits stays held back until the quiet ends, as the deal holds it.
+/// Otherwise how many wait, and what a skip holds out of the rows, said
+/// quietly beside them; while the mail is still being read, how many
+/// wait is not known yet.
+fn shown(rows: DeskRows, reading: bool, quiet: Option<String>) -> (String, DeskRows) {
+    if let Some(quiet) = quiet {
+        return (quiet, DeskRows::default());
+    }
+    let count = match (reading, rows.skipped) {
+        (true, _) => "reading…".to_owned(),
+        (false, 0) => format!("{} wait", rows.wait_count),
+        (false, skipped) => format!("{} wait · {skipped} skipped", rows.wait_count),
+    };
+    (count, rows)
 }
 
 /// One waiting row: its subject and exception tag, its first label and
@@ -174,3 +194,39 @@ const CSS: &str = r#"
 .desk .label, .desk .age { text-align: right; color: var(--quiet); }
 .desk .more { color: var(--quiet); }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use rho_dealer::Address;
+
+    use super::*;
+
+    fn rows() -> DeskRows {
+        DeskRows {
+            wait_count: 3,
+            skipped: 1,
+            waiting: vec![DeskRow {
+                subject: "Flaky clock test".to_owned(),
+                tag: None,
+                label: Some(":rho".to_owned()),
+                age: "2h".to_owned(),
+                card: Address::new("thread", "0/1"),
+            }],
+            overflow: None,
+        }
+    }
+
+    /// In a quiet the desk says only how long it holds and shows no row,
+    /// not even how many wait; without one it shows what waits.
+    #[test]
+    fn a_quiet_holds_what_waits_back_from_the_desk() {
+        let (count, shown_rows) = shown(rows(), false, Some("quiet 45m".to_owned()));
+        assert_eq!(count, "quiet 45m");
+        assert_eq!(shown_rows, DeskRows::default());
+        let (count, shown_rows) = shown(rows(), true, Some("quiet 45m".to_owned()));
+        assert_eq!((count.as_str(), shown_rows.waiting.len()), ("quiet 45m", 0));
+        let (count, shown_rows) = shown(rows(), false, None);
+        assert_eq!(count, "3 wait · 1 skipped");
+        assert_eq!(shown_rows, rows());
+    }
+}
