@@ -15,7 +15,9 @@
 //! it is in view: a hidden view would present no picture, and the host,
 //! paced by its slowest viewer, would hold every other viewer's still.
 //! A view that drops while in view, as when the device sleeps, is dialed
-//! again.
+//! again, and the screen is back in `NOR`: what the user types while no
+//! view is open goes nowhere, so neither does what follows it once one
+//! opens, until `i` or a click gives the app the keys again.
 
 mod draw;
 mod view;
@@ -100,12 +102,24 @@ const REDIAL_MOST: Duration = Duration::from_secs(10);
 /// What the desktop says over its picture while no view is open.
 const DISCONNECTED: &str = "desktop disconnected";
 
+/// What the desktop says over its picture while a view is on its way.
+const CONNECTING: &str = "desktop connecting";
+
 /// The way back to the app while a view is open.
 struct Viewing {
     input: mpsc::Sender<Input>,
     motion: watch::Sender<Option<(u32, u32)>>,
-    /// Ends the view.
-    cut: Option<oneshot::Sender<()>>,
+    /// Ends the view, saying why.
+    cut: Option<oneshot::Sender<Cut>>,
+}
+
+/// Why this side ended a view.
+#[derive(Debug, PartialEq, Eq)]
+enum Cut {
+    /// The desktop went out of view: it opens again when shown.
+    Hidden,
+    /// The host did not take the input in time: the view dropped.
+    Overflowed,
 }
 
 /// A desktop as this screen shows it: the views it opens one after
@@ -150,7 +164,7 @@ impl Live {
         &mut self,
         input: mpsc::Sender<Input>,
         motion: watch::Sender<Option<(u32, u32)>>,
-    ) -> oneshot::Receiver<()> {
+    ) -> oneshot::Receiver<Cut> {
         let (cut, ended) = oneshot::channel();
         self.viewing = Some(Viewing {
             input,
@@ -162,9 +176,19 @@ impl Live {
     }
 
     /// Ends the view open, if one is.
-    fn cut(&mut self) {
+    fn cut(&mut self, why: Cut) {
         if let Some(cut) = self.viewing.as_mut().and_then(|viewing| viewing.cut.take()) {
-            let _ = cut.send(());
+            let _ = cut.send(why);
+        }
+    }
+
+    /// Why the app cannot take the keys now: no view is open, so what is
+    /// typed would go nowhere, and what followed it would reach the app
+    /// once one opens.
+    pub(crate) fn unreachable(&self) -> Option<String> {
+        match &self.viewing {
+            Some(_) => None,
+            None => Some(self.error.clone().unwrap_or_else(|| CONNECTING.to_owned())),
         }
     }
 
@@ -179,7 +203,7 @@ impl Live {
         // Input the host cannot keep up with ends the view, which is
         // dialed again as any dropped one is.
         if viewing.input.try_send(input).is_err() {
-            self.cut();
+            self.cut(Cut::Overflowed);
             self.error = Some(DISCONNECTED.to_owned());
         }
     }
@@ -329,8 +353,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
                             let drawing = live.borrow().drawing.is_some();
                             let escape = key == Key::Named(NamedKey::Escape);
                             if plain && character("i") {
-                                let mut mode = mode;
-                                mode.set(Mode::Insert);
+                                type_again(frame, &live.borrow(), mode);
                                 return Keyed::Handled;
                             }
                             // Drawing, `escape` lets the picture go live
@@ -381,9 +404,9 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
                         })
                         .target(Target::Here(heading.clone()))
                         .here(),
-                        Command::new(&BACK_TO_LIVE, move |_, _, _| {
-                            let mut mode = mode;
-                            mode.set(Mode::Insert);
+                        Command::new(&BACK_TO_LIVE, {
+                            let live = live.clone();
+                            move |frame, _, _| type_again(frame, &live.borrow(), mode)
                         })
                         .target(Target::Here(match drawing {
                             true => format!("{heading} · drawing"),
@@ -417,7 +440,7 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
         };
         if !shown {
             if let State::Open { live, .. } = &*state.peek() {
-                live.borrow_mut().cut();
+                live.borrow_mut().cut(Cut::Hidden);
             }
             return;
         }
@@ -452,6 +475,11 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
             // Cut, it is looked at again at once: the desktop may have
             // been shown again while the view closed.
             if let Ended::Dropped { shown } = ended {
+                // Nothing reaches the app now: the keys are the window's
+                // again, so none typed meanwhile, nor after the view opens
+                // again, reach it until the user gives it them.
+                let mut mode = mode;
+                mode.set(Mode::Normal);
                 if shown {
                     wait.set(REDIAL_FIRST);
                 }
@@ -538,6 +566,16 @@ pub fn DesktopPlace(feed: Feed, agent: String, name: String, title: Option<Strin
     }
 }
 
+/// `i`, a click on the app, or `back to live`: the app takes the keys
+/// (`INS`) while a view is open; with none, the screen stays in `NOR` and
+/// the echo says why.
+fn type_again(frame: rho_gui_frame::Frame, live: &Live, mut mode: Signal<Mode>) {
+    match live.unreachable() {
+        Some(why) => frame.echo(why),
+        None => mode.set(Mode::Insert),
+    }
+}
+
 /// How a view ended.
 enum Ended {
     /// The screen cut it, hidden: it opens again when shown.
@@ -590,6 +628,8 @@ async fn attached(
                     futures::future::Either::Right((changed, _)),
                     _,
                 )) => changed.is_ok(),
+                // Input overflowed: the view dropped.
+                futures::future::Either::Right((Ok(Cut::Overflowed), _)) => break false,
                 // Cut: dropping the viewer ends its task.
                 futures::future::Either::Right(_) => break true,
             }
@@ -715,13 +755,23 @@ mod tests {
     #[test]
     fn input_that_overflows_ends_the_view_as_disconnected() {
         let mut live = Live::new();
+        assert_eq!(
+            live.unreachable().as_deref(),
+            Some("desktop connecting"),
+            "no view yet takes no keys"
+        );
         let (input, _held) = mpsc::channel(1);
         let (motion, _) = watch::channel(None);
         let mut ended = live.open(input, motion);
+        assert_eq!(live.unreachable(), None, "a view takes the keys");
         live.send(Input::ReleaseAll);
         assert_eq!(live.error, None, "taken");
         live.send(Input::ReleaseAll);
         assert_eq!(live.error.as_deref(), Some("desktop disconnected"));
-        assert_eq!(ended.try_recv(), Ok(Some(())), "the view is cut");
+        assert_eq!(
+            ended.try_recv(),
+            Ok(Some(Cut::Overflowed)),
+            "the view drops"
+        );
     }
 }

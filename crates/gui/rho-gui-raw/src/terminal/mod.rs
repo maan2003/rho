@@ -18,7 +18,9 @@
 //! the attachment when the frame lets the pane go; the terminal keeps
 //! running on the host. An attachment that drops without the terminal
 //! exiting, as when the device sleeps, is dialed again, on the same
-//! screen.
+//! screen, and the screen is back in `NOR` as an exited one is: keys typed
+//! while it is away go nowhere, so none typed after them reach the shell
+//! as a broken tail once it is back, until `i` or a click types again.
 
 pub mod grid;
 pub mod keys;
@@ -337,12 +339,12 @@ pub fn TerminalPlace(
                 }
             };
             dialing.set(false);
-            if let Ended::Exited = ended {
-                // Nothing types into it any more: the keys are the
-                // window's again, so the next `q` or `alt-h` is not dropped.
-                let mut mode = mode;
-                mode.set(Mode::Normal);
-            }
+            // Nothing types into it now: the keys are the window's again,
+            // so the next `q` or `alt-h` is not dropped, and, once a
+            // dropped attachment is back, no key typed after the drop
+            // reaches the shell until the user types again.
+            let mut mode = mode;
+            mode.set(Mode::Normal);
             if let Ended::Dropped { heard } = ended {
                 if heard {
                     wait.set(REDIAL_FIRST);
@@ -522,13 +524,12 @@ pub fn TerminalPlace(
 }
 
 /// `i` or a click: types again, on the live screen. A terminal that
-/// exited takes no keys, so it stays in `NOR` and the echo says why.
+/// exited, or is not attached, takes no keys, so it stays in `NOR` and the
+/// echo says why.
 fn type_again(live: &Rc<RefCell<Live>>, mut mode: Signal<Mode>, generation: Signal<u64>) {
     let mut live = live.borrow_mut();
-    if live.screen.exited.is_some() {
-        if let Some(ended) = live.ended() {
-            live.frame.echo(ended);
-        }
+    if let Some(ended) = live.ended() {
+        live.frame.echo(ended);
         return;
     }
     live.viewport.show_live();
@@ -619,4 +620,262 @@ async fn attached(
     live.borrow_mut().input = None;
     repaint(generation);
     Ended::Dropped { heard: said }
+}
+
+#[cfg(test)]
+mod tests {
+    //! A terminal whose attachment drops, as when the device sleeps: the
+    //! window meets it through a host in this process.
+
+    use std::sync::{Arc, Mutex};
+
+    use blitz_dom::Document as _;
+    use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent};
+    use blitz_traits::shell::{ColorScheme, Viewport};
+    use dioxus_native::{DioxusDocument, DocumentConfig};
+    use futures::SinkExt as _;
+    use keyboard_types::{Code, Location};
+    use rho_agent_hosts::Link;
+    use rho_dealer::Address;
+    use rho_gui_frame::{Font, FrameView, Line, Start, System, Theme, use_frame_root};
+    use rho_rpc::protocol::{Answer, Opened, read_frame, write_frame};
+    use rho_terminal::protocol::{Open, Request, TermScreen, TerminalInfo};
+
+    use super::*;
+
+    thread_local! {
+        static LINK: RefCell<Option<Link>> = const { RefCell::new(None) };
+    }
+
+    /// The keystrokes the host was sent, by attachment.
+    type Heard = Arc<Mutex<Vec<Vec<TermClientFrame>>>>;
+
+    /// Answers the window's terminal streams as an agent host does, with a
+    /// terminal that says nothing; each attachment lasts until `drop` says
+    /// to end it.
+    async fn host(
+        mut streams: rho_agent_hosts::InProcessHost,
+        heard: Heard,
+        drop: Arc<tokio::sync::Notify>,
+    ) {
+        while let Some(mut stream) = streams.recv().await {
+            let (heard, drop) = (heard.clone(), drop.clone());
+            tokio::spawn(async move {
+                let open: rho_rpc::protocol::Open = read_frame(&mut stream).await?;
+                match open.unpack::<Open>()? {
+                    Open::Request(Request::TerminalList(_)) => {
+                        write_frame(&mut stream, &Answer::from(Ok(Vec::<TerminalInfo>::new())))
+                            .await?;
+                    }
+                    Open::Running => {}
+                    Open::Terminal { cols, .. } => {
+                        write_frame(&mut stream, &Opened::Ready).await?;
+                        let channel = stream.into_channel::<TermServerFrame, TermClientFrame>(
+                            rho_rpc::ChannelConfig {
+                                tx_limit: rho_rpc::protocol::MAX_FRAME_LEN,
+                                rx_limit: rho_rpc::protocol::MAX_FRAME_LEN,
+                                tx_capacity: 64,
+                                rx_capacity: 256,
+                            },
+                        );
+                        let (mut frames, mut input, task) = channel.into_parts();
+                        let _ = frames
+                            .send(TermServerFrame::Snapshot(TermScreen {
+                                cols,
+                                rows: Vec::new(),
+                                cursor: rho_terminal::protocol::TermCursor {
+                                    row: 0,
+                                    col: 0,
+                                    visible: true,
+                                    shape: rho_terminal::protocol::TermCursorShape::Block,
+                                },
+                                application_scroll: false,
+                            }))
+                            .await;
+                        let at = {
+                            let mut heard = heard.lock().unwrap();
+                            heard.push(Vec::new());
+                            heard.len() - 1
+                        };
+                        loop {
+                            tokio::select! {
+                                frame = input.next() => match frame {
+                                    Some(Ok(frame @ TermClientFrame::Keystroke(_))) => {
+                                        heard.lock().unwrap()[at].push(frame);
+                                    }
+                                    Some(Ok(_)) => {}
+                                    _ => break,
+                                },
+                                () = drop.notified() => break,
+                            }
+                        }
+                        // The stream goes with the attachment.
+                        std::mem::drop((frames, input, task));
+                    }
+                }
+                anyhow::Ok(())
+            });
+        }
+    }
+
+    struct Terminals;
+
+    impl System for Terminals {
+        fn kinds(&self) -> &'static [&'static str] {
+            &["term"]
+        }
+
+        fn screen(&self, _: &Address) -> Option<Component<ScreenProps>> {
+            Some(Screen)
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn Screen(_: ScreenProps) -> Element {
+        let link = LINK
+            .with(|link| link.borrow().clone())
+            .expect("the test's link");
+        rsx! {
+            TerminalPlace {
+                link: Some(LinkHandle(link)),
+                agent: "eng-0000".to_owned(),
+                terminal: 0,
+                title: Some("term 0".to_owned()),
+            }
+        }
+    }
+
+    struct NoLine;
+
+    impl Line for NoLine {
+        fn text(&self) -> String {
+            String::new()
+        }
+
+        fn start(&self, _text: &str) {}
+
+        fn key(&self, _key: &KeyboardData) -> bool {
+            false
+        }
+
+        fn view(&self) -> Element {
+            rsx! {}
+        }
+    }
+
+    fn window() -> Element {
+        use_frame_root(NoLine, || {
+            let db = rho_db::RhoDb::in_memory();
+            Start {
+                attention: rho_ledger::attention::Attention::open(db.clone()),
+                db,
+                runtime: tokio::runtime::Handle::current(),
+                systems: vec![|_| Rc::new(Terminals)],
+                hosts: Vec::new(),
+                first: Address::new("term", "0"),
+                font: Font {
+                    family: "Rho Font".to_owned(),
+                    weight: 400,
+                },
+                theme: Theme::OkSolarP3,
+            }
+        });
+        rsx! { FrameView {} }
+    }
+
+    fn key(doc: &mut DioxusDocument, key: Key) {
+        let text = match &key {
+            Key::Character(c) => Some(c.as_str().into()),
+            _ => None,
+        };
+        doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+            key,
+            code: Code::Unidentified,
+            modifiers: Modifiers::empty(),
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text,
+        }));
+        doc.poll(None);
+    }
+
+    /// A terminal whose attachment drops is back in `NOR`: what the user
+    /// types after the drop never reaches the shell, not even once the
+    /// terminal is attached again, until they type again with `i`.
+    #[test]
+    fn keys_typed_after_a_drop_never_reach_the_shell_once_it_is_back() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let _entered = runtime.enter();
+        let link = Link::detached();
+        let heard = Heard::default();
+        let drop = Arc::new(tokio::sync::Notify::new());
+        runtime.spawn(host(link.connect_in_process(), heard.clone(), drop.clone()));
+        LINK.with(|held| *held.borrow_mut() = Some(link));
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(1000, 700, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        // Lays out, so the screen knows the size it dials at, and runs
+        // what the host's answers woke, until `done` or `most` is up.
+        let settle = |doc: &mut DioxusDocument, most: u64, done: &dyn Fn() -> bool| {
+            let until = std::time::Instant::now() + Duration::from_millis(most);
+            while !done() && std::time::Instant::now() < until {
+                doc.inner_mut().resolve(0.0);
+                doc.poll(None);
+                runtime.block_on(async {
+                    let work = doc.vdom.wait_for_work();
+                    let _ = tokio::time::timeout(Duration::from_millis(20), work).await;
+                });
+            }
+            doc.inner_mut().resolve(0.0);
+            doc.poll(None);
+        };
+        let attachments = |heard: &Heard| heard.lock().unwrap().len();
+        let typed =
+            |heard: &Heard| -> Vec<usize> { heard.lock().unwrap().iter().map(Vec::len).collect() };
+        // The pairing prompt a first start opens goes.
+        settle(&mut doc, 200, &|| false);
+        key(&mut doc, Key::Named(NamedKey::Escape));
+        settle(&mut doc, 10_000, &|| attachments(&heard) == 1);
+        assert_eq!(attachments(&heard), 1, "attached");
+
+        // Typing reaches the shell.
+        key(&mut doc, Key::Character("i".into()));
+        key(&mut doc, Key::Character("x".into()));
+        settle(&mut doc, 10_000, &|| typed(&heard) == [1]);
+        assert_eq!(typed(&heard), [1], "typed into the shell");
+
+        // The attachment drops; what is typed meanwhile and after it is
+        // back goes nowhere.
+        // It is dialed again half a second after the drop.
+        drop.notify_one();
+        settle(&mut doc, 200, &|| false);
+        // `i` cannot type into a terminal that is not attached.
+        for letter in ["i", "l", "j"] {
+            key(&mut doc, Key::Character(letter.into()));
+        }
+        settle(&mut doc, 10_000, &|| attachments(&heard) == 2);
+        assert_eq!(attachments(&heard), 2, "attached again");
+        for letter in ["l", "j", "k"] {
+            key(&mut doc, Key::Character(letter.into()));
+        }
+        settle(&mut doc, 500, &|| typed(&heard) != [1, 0]);
+        assert_eq!(typed(&heard), [1, 0], "nothing typed after the drop");
+
+        // `i` types again, on the terminal that is back.
+        key(&mut doc, Key::Character("i".into()));
+        key(&mut doc, Key::Character("x".into()));
+        settle(&mut doc, 10_000, &|| typed(&heard) == [1, 1]);
+        assert_eq!(typed(&heard), [1, 1], "typed again");
+    }
 }

@@ -281,7 +281,9 @@ impl View {
                     }
                     return;
                 }
-                if !self.live() {
+                // A click gives the app the keys only while a view is open
+                // to take them.
+                if !self.live() && live.unreachable().is_none() {
                     self.mode.set(Mode::Insert);
                 }
                 live.hover(None);
