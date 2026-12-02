@@ -88,13 +88,19 @@ impl std::fmt::Display for Declined {
 
 impl std::error::Error for Declined {}
 
-/// Why the security key gave no identity, as what follows a host's name:
-/// a touch declined or missed, or what else stood in the way.
-pub(crate) fn refusal(error: &anyhow::Error) -> String {
+/// Why the security key gave no identity, when only the user can mend it.
+/// A missed or dismissed touch returns `None` so the host supervisor keeps
+/// retrying on its reconnect backoff instead of parking in `needs you`.
+pub(crate) fn refusal(error: &anyhow::Error) -> Option<String> {
     match error.is::<Declined>() {
-        true => "needs a touch of your security key".to_owned(),
-        false => format!("cannot use your security key: {error:#}"),
+        true => None,
+        false => Some(format!("cannot use your security key: {error:#}")),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn declined_error() -> anyhow::Error {
+    Declined.into()
 }
 
 fn random_challenge() -> String {

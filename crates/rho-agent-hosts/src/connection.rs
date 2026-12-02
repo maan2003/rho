@@ -842,11 +842,16 @@ async fn connect_iroh(
             );
             endpoint
         }
-        // A touch declined or missed is the user's to give again: no dial
-        // asks for it by itself.
-        IrohAccess::Fido | IrohAccess::Link { .. } => crate::fido::endpoint()
-            .await
-            .map_err(|error| NeedsYou(crate::fido::refusal(&error)))?,
+        // A missed or declined touch retries automatically on reconnect
+        // backoff; only a real FIDO error parks in `needs you`.
+        IrohAccess::Fido | IrohAccess::Link { .. } => {
+            crate::fido::endpoint()
+                .await
+                .map_err(|error| match crate::fido::refusal(&error) {
+                    Some(reason) => NeedsYou(reason).into(),
+                    None => error,
+                })?
+        }
     };
     let pairing = match access {
         IrohAccess::Link { key } => Some(key),
@@ -1172,6 +1177,23 @@ mod tests {
             said.hear(None, Ended::Silent),
             Some(ConnEvent::Disconnected(reason)) if reason == "not answering"
         ));
+    }
+
+    /// A missed security key touch is not a `needs you` refusal — the
+    /// supervisor keeps retrying automatically; a broken portal or
+    /// uninitialized FIDO database still parks in `needs you`.
+    #[test]
+    fn a_missed_security_key_touch_retries_instead_of_parking() {
+        let declined = crate::fido::declined_error();
+        assert_eq!(crate::fido::refusal(&declined), None);
+        assert_eq!(refusal(&declined), None);
+
+        let broken = anyhow::anyhow!("FIDO client database not initialized");
+        let reason = crate::fido::refusal(&broken).expect("hard FIDO error parks");
+        assert_eq!(
+            refusal(&super::NeedsYou(reason.clone()).into()),
+            Some(Refusal::User(reason))
+        );
     }
 
     /// SSH's own failures are told apart by what it said: a login refused
