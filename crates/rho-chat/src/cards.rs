@@ -93,9 +93,10 @@ pub fn claims(
 }
 
 /// What stops agents from outside their work, as one notice the deal
-/// hands the user for it across every host: not a stop in each of their
-/// threads (`agents.system-cause stops stay out of thread messages`) nor
-/// one per host.
+/// hands the user for it: not a stop in each of their threads
+/// (`agents.system-cause stops stay out of thread messages`). A model's or
+/// an account's is one across every host; a host's restart is one for
+/// the host.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Outside {
     /// A Claude account's allowance ran empty; switching it, or its reset,
@@ -104,10 +105,13 @@ enum Outside {
     /// A model refuses or has not answered for long: a cause the user
     /// mends once for every thread it holds.
     Cause(ModelCause),
+    /// A host came back up without the turns its agents had in hand: the
+    /// user resumes them all at once.
+    Restart(HostRestart),
 }
 
 impl Outside {
-    fn of(work: rho_agent_types::ThreadWork) -> Option<(Self, UnixMs)> {
+    fn of(host: EndpointId, work: rho_agent_types::ThreadWork) -> Option<(Self, UnixMs)> {
         match work {
             rho_agent_types::ThreadWork::AllowanceEmpty { account, since } => {
                 Some((Self::Allowance(EmptyAllowance { account }), since))
@@ -119,6 +123,9 @@ impl Outside {
             } if trouble.escalates() => {
                 Some((Self::Cause(ModelCause { provider, trouble }), since))
             }
+            rho_agent_types::ThreadWork::Interrupted { since } => {
+                Some((Self::Restart(HostRestart { host }), since))
+            }
             _ => None,
         }
     }
@@ -127,13 +134,31 @@ impl Outside {
         match self {
             Self::Allowance(notice) => notice.address(),
             Self::Cause(cause) => cause.address(),
+            Self::Restart(restart) => restart.address(),
         }
     }
 
-    fn title(&self) -> String {
+    /// Its card's title, with how many `threads` it holds up and the
+    /// names of the `hosts` they are on.
+    fn title(&self, threads: usize, hosts: &[&str]) -> String {
+        let wait = match threads {
+            1 => "1 thread waits".to_owned(),
+            threads => format!("{threads} threads wait"),
+        };
         match self {
-            Self::Allowance(notice) => notice.title(),
-            Self::Cause(cause) => cause.title(),
+            Self::Allowance(notice) => format!("{} · {wait}", notice.title()),
+            Self::Cause(cause) => format!("{} · {wait}", cause.title()),
+            // One host's: `hosts` is its name.
+            Self::Restart(_) => HostRestart::title(&hosts.join(", "), threads),
+        }
+    }
+
+    /// What its card says before its title: the hosts of the threads it
+    /// holds up, unless the title names its host.
+    fn context(&self, hosts: &[&str]) -> String {
+        match self {
+            Self::Restart(_) => String::new(),
+            _ => hosts.join(", "),
         }
     }
 }
@@ -178,19 +203,57 @@ impl ModelCause {
     }
 }
 
+/// A host that came back up without the turns its agents had in hand, as
+/// an address, `restart:<endpoint>`: the one card for it however many
+/// threads it interrupted, as `lab restarted · 3 turns interrupted`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HostRestart {
+    pub host: EndpointId,
+}
+
+impl Addressed for HostRestart {
+    const KIND: &'static str = "restart";
+
+    fn rest(&self) -> String {
+        self.host.to_string()
+    }
+
+    fn from_rest(rest: &str) -> Option<Self> {
+        Some(Self {
+            host: rest.parse().ok()?,
+        })
+    }
+}
+
+impl HostRestart {
+    /// `lab restarted · 3 turns interrupted`, for `threads` threads
+    /// interrupted on the host the device calls `name`.
+    pub fn title(name: &str, threads: usize) -> String {
+        match threads {
+            1 => format!("{name} restarted · 1 turn interrupted"),
+            threads => format!("{name} restarted · {threads} turns interrupted"),
+        }
+    }
+}
+
 /// A `needs you` card for each cause from outside their work that holds
-/// agents up across every host, saying how many threads wait, as
-/// `claude/work allowance empty · 14 threads wait` or `gpt key refused ·
-/// 5 threads wait`. A Claude account's empty allowance opens the usage
-/// chart on the account's row ([`EmptyAllowance`]); it goes once no agent
-/// waits on the account, as the user switched every host on it or its
-/// allowance reset. A model's trouble ([`ModelCause`]) opens the threads
-/// it holds; a model that may answer any moment is no card, only `stuck`
-/// where its threads are. While a cause holds up a thread the user wrote
-/// in within the hour it is live, as that thread would be. It arrives
-/// once, as the cause first held a thread: another thread held up by it
-/// is no new arrival, so it chimes once for the cause, not once a thread.
-pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str)>) -> Vec<Claim> {
+/// agents up, saying how many threads wait, as `claude/work allowance
+/// empty · 14 threads wait`, `gpt key refused · 5 threads wait` or `lab
+/// restarted · 3 turns interrupted`. A Claude account's empty allowance
+/// opens the usage chart on the account's row ([`EmptyAllowance`]); it
+/// goes once no agent waits on the account, as the user switched every
+/// host on it or its allowance reset. A model's trouble ([`ModelCause`])
+/// opens the threads it holds; a model that may answer any moment is no
+/// card, only `stuck` where its threads are. A host's restart
+/// ([`HostRestart`]) opens the threads it interrupted, and goes once an
+/// agent in each works again or the user stopped it. While a cause holds
+/// up a thread the user wrote in within the hour it is live, as that
+/// thread would be. It arrives once, as the cause first held a thread:
+/// another thread held up by it is no new arrival, so it chimes once for
+/// the cause, not once a thread.
+pub fn outside_claims<'a>(
+    hosts: impl IntoIterator<Item = (EndpointId, &'a HostChat, &'a str)>,
+) -> Vec<Claim> {
     /// What waits on one cause.
     struct Held<'a> {
         threads: usize,
@@ -199,9 +262,9 @@ pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str
         hosts: Vec<&'a str>,
     }
     let mut causes: BTreeMap<Outside, Held<'a>> = BTreeMap::new();
-    for (chat, name) in hosts {
+    for (endpoint, chat, name) in hosts {
         for (thread, work) in chat.works() {
-            let Some((cause, since)) = Outside::of(work) else {
+            let Some((cause, since)) = Outside::of(endpoint, work) else {
                 continue;
             };
             let held = causes.entry(cause).or_insert(Held {
@@ -235,12 +298,8 @@ pub fn outside_claims<'a>(hosts: impl IntoIterator<Item = (&'a HostChat, &'a str
                 CardKind::NeedsYou,
                 format!("{address}/{}", held.threads),
             );
-            let wait = match held.threads {
-                1 => "1 thread waits".to_owned(),
-                threads => format!("{threads} threads wait"),
-            };
-            claim.title = format!("{} · {wait}", cause.title());
-            claim.context = held.hosts.join(", ");
+            claim.title = cause.title(held.threads, &held.hosts);
+            claim.context = cause.context(&held.hosts);
             claim.spoke = held.spoke.map(|spoke| unix(spoke.0));
             claim
         })
@@ -866,7 +925,7 @@ mod tests {
             };
             let claims: Vec<_> = claims(&host, &self.marks, local_answers)
                 .into_iter()
-                .chain(outside_claims([(&self.chat, "lab")]))
+                .chain(outside_claims([(EndpointId([0; 32]), &self.chat, "lab")]))
                 .map(std::sync::Arc::new)
                 .collect();
             rank(
@@ -1309,7 +1368,7 @@ mod tests {
         let began = UnixMs(w.ms());
         w.chat
             .set_work([(first, waits(began))].into_iter().collect());
-        let [claim] = &outside_claims([(&w.chat, "lab")])[..] else {
+        let [claim] = &outside_claims([(EndpointId([0; 32]), &w.chat, "lab")])[..] else {
             panic!("one cause")
         };
         let arrived = claim.latest;
@@ -1320,7 +1379,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        let [claim] = &outside_claims([(&w.chat, "lab")])[..] else {
+        let [claim] = &outside_claims([(EndpointId([0; 32]), &w.chat, "lab")])[..] else {
             panic!("one cause")
         };
         assert_eq!(claim.title, "claude/work allowance empty · 2 threads wait");
@@ -1382,7 +1441,7 @@ mod tests {
             .collect();
         work.push((held[13], waits("home")));
         w.chat.set_work(work);
-        let titles: Vec<_> = outside_claims([(&w.chat, "lab")])
+        let titles: Vec<_> = outside_claims([(EndpointId([0; 32]), &w.chat, "lab")])
             .into_iter()
             .map(|claim| (claim.address.clone(), claim.title))
             .collect();
@@ -1415,6 +1474,78 @@ mod tests {
         assert_eq!(w.hand(), "failing · failed · now");
     }
 
+    /// A host that came back up without the turns it had in hand is one
+    /// `needs you` card for it, named for the host and counting the
+    /// threads it interrupted, and no card for each of them; another
+    /// host's restart is a card of its own. It goes down as each thread
+    /// works again, and goes once none is interrupted.
+    #[test]
+    fn a_restart_is_one_card_for_the_turns_it_interrupted() {
+        let mut lab = world();
+        let mut home = world();
+        let a = lab.agent("a");
+        let b = lab.agent("b");
+        let c = home.agent("c");
+        let since = UnixMs(lab.ms());
+        let interrupted = ThreadWork::Interrupted { since };
+        lab.chat
+            .set_work(vec![(a, interrupted.clone()), (b, interrupted.clone())]);
+        home.chat.set_work(vec![(c, interrupted.clone())]);
+        let (lab_host, home_host) = (EndpointId([0; 32]), EndpointId([1; 32]));
+        let claims = |lab: &HostChat, home: &HostChat| {
+            outside_claims([(lab_host, lab, "lab"), (home_host, home, "home")])
+                .into_iter()
+                .map(|claim| {
+                    (
+                        claim.address.clone(),
+                        claim.title,
+                        claim.context,
+                        claim.kind,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let restart = |host| HostRestart { host }.address();
+        assert_eq!(
+            claims(&lab.chat, &home.chat),
+            [
+                (
+                    restart(lab_host),
+                    "lab restarted · 2 turns interrupted".to_owned(),
+                    String::new(),
+                    CardKind::NeedsYou
+                ),
+                (
+                    restart(home_host),
+                    "home restarted · 1 turn interrupted".to_owned(),
+                    String::new(),
+                    CardKind::NeedsYou
+                ),
+            ]
+        );
+        assert_eq!(
+            lab.hand(),
+            "lab restarted · 2 turns interrupted · needs you · now",
+            "the threads are no cards of their own"
+        );
+        assert_eq!(
+            HostRestart::from_address(&restart(lab_host)),
+            Some(HostRestart { host: lab_host })
+        );
+
+        // `a` works again, as the user resumed it.
+        lab.chat
+            .set_work(vec![(a, ThreadWork::Working), (b, interrupted)]);
+        assert_eq!(
+            claims(&lab.chat, &home.chat)[0].1,
+            "lab restarted · 1 turn interrupted"
+        );
+        lab.chat.set_work(vec![(b, ThreadWork::StoppedByYou)]);
+        home.chat.set_work(Vec::new());
+        assert_eq!(claims(&lab.chat, &home.chat), []);
+        assert_eq!(lab.hand(), "");
+    }
+
     /// Two hosts whose agents wait on the same empty account are one card
     /// for it, counting both hosts' threads. Switching one host leaves the
     /// card while the other still has agents waiting on the account, and
@@ -1436,10 +1567,13 @@ mod tests {
             .set_work(vec![(a, waits.clone()), (b, waits.clone())]);
         home.chat.set_work(vec![(c, waits.clone())]);
         let claims = |lab: &HostChat, home: &HostChat| {
-            outside_claims([(lab, "lab"), (home, "home")])
-                .into_iter()
-                .map(|claim| (claim.title, claim.context, claim.spoke.is_some()))
-                .collect::<Vec<_>>()
+            outside_claims([
+                (EndpointId([0; 32]), lab, "lab"),
+                (EndpointId([1; 32]), home, "home"),
+            ])
+            .into_iter()
+            .map(|claim| (claim.title, claim.context, claim.spoke.is_some()))
+            .collect::<Vec<_>>()
         };
         assert_eq!(
             claims(&lab.chat, &home.chat),
@@ -1452,7 +1586,10 @@ mod tests {
         );
         // Its hosts are where it is, never a thread it hangs in.
         assert!(
-            outside_claims([(&lab.chat, "lab"), (&home.chat, "home")])
+            outside_claims([
+                (EndpointId([0; 32]), &lab.chat, "lab"),
+                (EndpointId([1; 32]), &home.chat, "home"),
+            ])
                 .iter()
                 .all(|claim| claim.hangs_in.is_none())
         );
@@ -1473,10 +1610,13 @@ mod tests {
         // Written in within the hour, a held thread makes the card live.
         home.writes_to(c);
         home.chat.set_work(vec![(c, waits)]);
-        let claims: Vec<_> = outside_claims([(&lab.chat, "lab"), (&home.chat, "home")])
-            .into_iter()
-            .map(std::sync::Arc::new)
-            .collect();
+        let claims: Vec<_> = outside_claims([
+            (EndpointId([0; 32]), &lab.chat, "lab"),
+            (EndpointId([1; 32]), &home.chat, "home"),
+        ])
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         let hand = rank(
             &Sources {
                 claims: &claims,
@@ -1517,17 +1657,20 @@ mod tests {
             (home_threads[2], stuck("gemini", Unreachable, at)),
         ]);
         let claims = |lab: &HostChat, home: &HostChat| {
-            outside_claims([(lab, "lab"), (home, "home")])
-                .into_iter()
-                .map(|claim| {
-                    (
-                        claim.address.to_string(),
-                        claim.title,
-                        claim.context,
-                        claim.latest,
-                    )
-                })
-                .collect::<Vec<_>>()
+            outside_claims([
+                (EndpointId([0; 32]), lab, "lab"),
+                (EndpointId([1; 32]), home, "home"),
+            ])
+            .into_iter()
+            .map(|claim| {
+                (
+                    claim.address.to_string(),
+                    claim.title,
+                    claim.context,
+                    claim.latest,
+                )
+            })
+            .collect::<Vec<_>>()
         };
         assert_eq!(
             claims(&lab.chat, &home.chat),

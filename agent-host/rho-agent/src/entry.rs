@@ -57,6 +57,10 @@ pub enum Notice {
     /// that ended itself, and its thread says `stopped by you` until it
     /// works again.
     StoppedByUser,
+    /// The host went down while the agent had a turn in hand, and came up
+    /// without it: its thread says `interrupted` until an agent there takes
+    /// a turn again or the user stops it.
+    Interrupted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]

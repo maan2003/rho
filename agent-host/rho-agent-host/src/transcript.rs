@@ -139,6 +139,11 @@ pub fn strip(record: &Record<'_>) -> Option<LogEvent> {
                 at,
             },
             Notice::Cancelled => LogEvent::Cancelled { agent: *agent, at },
+            Notice::Interrupted => LogEvent::Stopped {
+                agent: *agent,
+                error: "the host restarted during this turn".to_owned(),
+                at,
+            },
             // The runtime state says these.
             Notice::Archived
             | Notice::StoppedByUser

@@ -47,6 +47,39 @@ pub fn held_by(mailbox: &Mailbox, cause: &ModelCause) -> Option<ThreadId> {
     held.map(|(_, thread)| thread)
 }
 
+/// Every thread on `host` that a restart of it interrupted, else on every
+/// host, the one written in last first: what its card opens, and what
+/// `resume interrupted threads` resumes. A deleted thread is none.
+pub fn interrupted(mailbox: &Mailbox, host: Option<EndpointId>) -> Vec<ThreadId> {
+    let mut threads = Vec::new();
+    for (endpoint, _) in mailbox.hosts() {
+        if host.is_some_and(|host| host != endpoint) {
+            continue;
+        }
+        let Some(chat) = mailbox.chat(endpoint) else {
+            continue;
+        };
+        for (id, work) in chat.works() {
+            let Some(mail) = chat.message(id) else {
+                continue;
+            };
+            if !matches!(work, rho_agent_types::ThreadWork::Interrupted { .. })
+                || mail.revision == Revision::Deleted
+            {
+                continue;
+            }
+            let latest = chat.newest_in(id).map_or(mail.at, |(_, at)| at);
+            let thread = ThreadId {
+                host: endpoint,
+                message: id,
+            };
+            threads.push((latest, thread));
+        }
+    }
+    threads.sort_by(|a, b| b.cmp(a));
+    threads.into_iter().map(|(_, thread)| thread).collect()
+}
+
 /// What a thread's words are called on the echo line and in its row: their
 /// first written line, cut short.
 pub(crate) fn first_line(text: &str) -> String {

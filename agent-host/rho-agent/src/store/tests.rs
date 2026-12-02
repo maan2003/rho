@@ -191,8 +191,8 @@ async fn a_rewind_past_an_archive_takes_it_back() {
     assert!(!db.read().agent(a).unwrap().native.archived);
 }
 
-fn ended(head: &AgentHead) -> Option<EndedByUser> {
-    head.last_turn?.ended_by_user
+fn ended(head: &AgentHead) -> Option<TurnEnd> {
+    head.last_turn?.ended
 }
 
 /// What the user ended of an agent's work stands in its head, on disk,
@@ -227,7 +227,7 @@ async fn what_the_user_ended_stands_until_the_agent_works_again() {
             head.last_turn,
             Some(LastTurn {
                 at: UnixMs(6),
-                ended_by_user: Some(EndedByUser::Cancelled)
+                ended: Some(TurnEnd::Cancelled)
             })
         );
         assert!(!head.native.archived, "a cancel archives nothing");
@@ -239,7 +239,7 @@ async fn what_the_user_ended_stands_until_the_agent_works_again() {
     // As a restarted host reads it.
     let db = RhoDb::open(&path);
     let head = db.read().agent(a).unwrap();
-    assert_eq!(ended(&head), Some(EndedByUser::Stopped));
+    assert_eq!(ended(&head), Some(TurnEnd::Stopped));
     assert!(head.native.archived);
     let mut write = db.write().await;
     write.append(ws, &notice(Notice::FreshNotebook)).unwrap();

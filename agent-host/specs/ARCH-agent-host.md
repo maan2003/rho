@@ -144,8 +144,10 @@ spawned, or `cancel agent request`) is in the agent's own log, so its
 thread says so across a restart until any agent in the thread takes a turn
 after it. The host also writes down which agents have a turn in hand; one
 that comes up without having taken over such an agent from the host it
-re-executed, as after a crash, leaves a `failed` stop in that agent's thread,
-so no lost turn is silent. A reply to a
+re-executed, as after a crash, notes the lost turn in that agent's log, so
+its thread says `interrupted` the same way: no lost turn is silent, and the
+GUI makes one card of a host's interrupted threads rather than a stop in
+each. A reply to a
 thread no agent reads any more, and whose start is done, is refused rather
 than kept for no one. The GUI
 reports thread focus without changing its verdict; an open thread or a

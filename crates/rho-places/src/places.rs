@@ -69,9 +69,10 @@ pub struct Waits {
 
 impl Place {
     /// Whether `Places` finds it under `state`'s prefix: at work unless
-    /// its host is away, stopped by the user, by an empty allowance or by
-    /// a card that says so, stuck on a model that does not answer, muted,
-    /// snoozed or skipped by the user, or leased to push `main`.
+    /// its host is away, stopped by the user, by an empty allowance, by its
+    /// host's restart or by a card that says so, stuck on a model that does not
+    /// answer, muted, snoozed or skipped by the user, or leased to push
+    /// `main`.
     pub fn is(&self, state: PlaceState) -> bool {
         let work = self
             .found
@@ -83,7 +84,11 @@ impl Place {
             PlaceState::Stopped => {
                 matches!(
                     work,
-                    Some(ThreadWork::StoppedByYou | ThreadWork::AllowanceEmpty { .. })
+                    Some(
+                        ThreadWork::StoppedByYou
+                            | ThreadWork::AllowanceEmpty { .. }
+                            | ThreadWork::Interrupted { .. }
+                    )
                 ) || self.said.waits.as_ref().is_some_and(|waits| {
                     matches!(waits.card.kind(), CardKind::Stop(_) | CardKind::NeedsYou)
                 })
@@ -2140,6 +2145,15 @@ mod tests {
                 &[Stopped],
                 25,
             ),
+            stated(
+                "Lost turn",
+                "reef",
+                Some(ThreadWork::Interrupted {
+                    since: rho_agent_types::UnixMs(1),
+                }),
+                &[Stopped],
+                22,
+            ),
             // Its model is out of reach: neither at work nor stopped.
             stated(
                 "Model outage",
@@ -2179,7 +2193,7 @@ mod tests {
         );
         assert_eq!(
             titles(&listing, "stopped:"),
-            ["Big refactor", "Retry window"]
+            ["Big refactor", "Lost turn", "Retry window"]
         );
         assert_eq!(
             titles(&listing, "muted:"),

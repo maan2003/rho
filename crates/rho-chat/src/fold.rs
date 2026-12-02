@@ -757,11 +757,16 @@ impl HostChat {
     /// The status words, at most [`STATUS_BYTES`], and the latest time the
     /// project wrote to this thread. A new user idea can change the status to
     /// `working` without changing when the project last wrote. A cause
-    /// outside the work, `stuck` or `allowance empty`, is said before all.
+    /// outside the work, `stuck`, `allowance empty` or `interrupted`, is
+    /// said before all.
     pub fn thread_activity(&self, thread: MessageId) -> (Option<String>, Option<UnixMs>) {
         let work = self.work.get(&thread);
         let activity = self.activity.get(&thread);
-        if let Some(blocked @ (ThreadWork::Stuck { .. } | ThreadWork::AllowanceEmpty { .. })) = work
+        if let Some(
+            blocked @ (ThreadWork::Stuck { .. }
+            | ThreadWork::AllowanceEmpty { .. }
+            | ThreadWork::Interrupted { .. }),
+        ) = work
         {
             let written = activity.and_then(|activity| activity.written.last());
             return (Some(blocked.words().to_owned()), written.map(|(at, _)| *at));
@@ -1257,21 +1262,23 @@ mod tests {
             .filter(|mail| mail.flash_deadline().is_some())
             .max_by_key(|mail| mail.id);
         let work = log.work.get(&thread);
-        let words =
-            if let Some(blocked @ (ThreadWork::Stuck { .. } | ThreadWork::AllowanceEmpty { .. })) =
-                work
-            {
-                Some(blocked.words().to_owned())
-            } else if let Some(flash) = flash {
-                Some(flash.headline_within(STATUS_BYTES))
-            } else if work == Some(&ThreadWork::Working)
-                && latest_user
-                    .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
-            {
-                Some("working".into())
-            } else {
-                latest.map(|mail| mail.headline_within(STATUS_BYTES))
-            };
+        let words = if let Some(
+            blocked @ (ThreadWork::Stuck { .. }
+            | ThreadWork::AllowanceEmpty { .. }
+            | ThreadWork::Interrupted { .. }),
+        ) = work
+        {
+            Some(blocked.words().to_owned())
+        } else if let Some(flash) = flash {
+            Some(flash.headline_within(STATUS_BYTES))
+        } else if work == Some(&ThreadWork::Working)
+            && latest_user
+                .is_some_and(|user| latest.is_none_or(|mail| mail.version().0 < user.id.0))
+        {
+            Some("working".into())
+        } else {
+            latest.map(|mail| mail.headline_within(STATUS_BYTES))
+        };
         (words, project_at)
     }
 
@@ -1380,6 +1387,7 @@ mod tests {
                         since: UnixMs(1),
                     },
                 ),
+                (id(14), ThreadWork::Interrupted { since: UnixMs(1) }),
             ]);
             for thread in [1, 2, 3, 4, 6, 13, 14] {
                 assert_eq!(
@@ -1396,6 +1404,10 @@ mod tests {
         assert_eq!(
             log.thread_activity(id(6)).0.as_deref(),
             Some("allowance empty")
+        );
+        assert_eq!(
+            log.thread_activity(id(14)).0.as_deref(),
+            Some("interrupted")
         );
     }
 

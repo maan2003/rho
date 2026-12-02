@@ -41,7 +41,7 @@ use futures::StreamExt as _;
 use rho_agent_hosts::hosts::Reach;
 use rho_agent_hosts::{HostId, HostStream, Link};
 use rho_agent_types::{ChatSeq, EndpointId, LabelName, MessageId, Revision, ThreadWork};
-use rho_chat::cards::ModelCause;
+use rho_chat::cards::{HostRestart, ModelCause};
 use rho_chat::draft::Unsent;
 use rho_chat::fold::HostChat;
 use rho_chat::mailbox::{Delivery, Logs, Mailbox, Said, Sent, Then};
@@ -197,6 +197,17 @@ pub static RENAME_THREAD: Spelling = Spelling {
     argument: Some("name"),
 };
 
+/// Says `continue` in every thread a host's restart interrupted
+/// (`agents.a restart is one card`).
+pub static RESUME_INTERRUPTED: Spelling = Spelling {
+    name: "resume interrupted threads",
+    aliases: &[("resume all", 9), ("continue all", 7), ("resume", 6)],
+    argument: None,
+};
+
+/// What the user says in each thread `resume interrupted threads` resumes.
+const RESUME_WORDS: &str = "continue";
+
 pub static DISCARD_THREAD: Spelling = Spelling {
     name: "discard thread",
     aliases: &[("discard", 9), ("cancel start", 7), ("drop thread", 6)],
@@ -209,6 +220,7 @@ pub static SPELLINGS: &[&Spelling] = &[
     &start::NEW_LOCAL_THREAD,
     &RENAME_THREAD,
     &DISCARD_THREAD,
+    &RESUME_INTERRUPTED,
     &labels::LIST_LABELS,
     &labels::CREATE_LABEL,
     &labels::RENAME_LABEL,
@@ -237,6 +249,7 @@ impl System for Chat {
     fn kinds(&self) -> &'static [&'static str] {
         &[
             ModelCause::KIND,
+            HostRestart::KIND,
             ThreadId::KIND,
             UnsentId::KIND,
             Address::NOTE,
@@ -263,6 +276,14 @@ impl System for Chat {
     fn title(&self, address: &Address) -> Option<String> {
         if let Some(cause) = ModelCause::from_address(address) {
             return Some(cause.title());
+        }
+        if let Some(restart) = HostRestart::from_address(address) {
+            let mailbox = self.mailbox.read();
+            let threads = view::interrupted(&mailbox, Some(restart.host)).len();
+            return Some(HostRestart::title(
+                &mailbox.host_name(restart.host),
+                threads,
+            ));
         }
         if let Some(label) = LabelKey::from_address(address) {
             return Some(format!(
@@ -311,8 +332,29 @@ impl System for Chat {
     }
 
     /// A model's cause opens the thread it holds up that was written in
-    /// last; it is never a place of its own.
+    /// last, and a host's restart the thread it interrupted that was; they
+    /// are never places of their own.
     fn visit(&self, address: &Address) -> bool {
+        if let Some(restart) = HostRestart::from_address(address) {
+            let (threads, name) = {
+                let mailbox = self.mailbox.peek();
+                let threads = view::interrupted(&mailbox, Some(restart.host));
+                (threads, mailbox.host_name(restart.host))
+            };
+            match threads.first() {
+                Some(thread) => {
+                    self.frame.open(thread.address());
+                    self.frame.echo(format!(
+                        "{} · resume all continues them",
+                        HostRestart::title(&name, threads.len())
+                    ));
+                }
+                None => self
+                    .frame
+                    .echo(format!("{name} restarted: no thread waits on it now")),
+            }
+            return true;
+        }
         let Some(cause) = ModelCause::from_address(address) else {
             return false;
         };
@@ -335,6 +377,12 @@ impl System for Chat {
     fn commands(&self, _frame: Frame) -> Vec<Command> {
         let mut commands = start::commands(self.mailbox);
         commands.extend(labels::commands(self.mailbox));
+        if !view::interrupted(&self.mailbox.peek(), None).is_empty() {
+            let mailbox = self.mailbox;
+            commands.push(Command::new(&RESUME_INTERRUPTED, move |frame, _, _| {
+                resume_interrupted(frame, mailbox)
+            }));
+        }
         if let Some(key) = self
             .frame
             .here()
@@ -997,6 +1045,31 @@ async fn pump(
 /// window's, not the screen's that sent it: a screen that goes, as an
 /// unsent thread's does once its host has it, must not take the answer
 /// with it, or the host's outbox waits on it for good.
+/// Says `continue` in every thread a host's restart interrupted, as the
+/// user would in each: it wakes their agents, and leaves each draft as it
+/// is. Their card goes as their agents work again.
+fn resume_interrupted(frame: Frame, mut mailbox: Signal<Mailbox>) {
+    let threads = view::interrupted(&mailbox.peek(), None);
+    let mut deliveries = Vec::new();
+    for thread in &threads {
+        deliveries.extend(mailbox.write().reply(
+            *thread,
+            Vec::new(),
+            RESUME_WORDS.to_owned(),
+            None,
+            rho_chat::mailbox::Written::Command,
+        ));
+    }
+    for delivery in deliveries {
+        deliver(frame, mailbox, delivery);
+    }
+    frame.echo(match threads.len() {
+        0 => "nothing to resume".to_owned(),
+        1 => "resumed 1 interrupted thread".to_owned(),
+        n => format!("resumed {n} interrupted threads"),
+    });
+}
+
 pub(crate) fn deliver(frame: Frame, mut mailbox: Signal<Mailbox>, delivery: Delivery) {
     dioxus_native::prelude::dioxus_vdom::spawn_forever(async move {
         let Delivery { endpoint, answer } = delivery;
@@ -1757,6 +1830,75 @@ mod tests {
             }
         });
         rsx! {}
+    }
+
+    /// `resume interrupted threads` says `continue` in each thread a
+    /// restart interrupted, on every host, and nowhere else; it leaves a
+    /// draft written there as it was. A restart's card opens the one
+    /// written in last, and the command is offered only while one waits.
+    #[test]
+    fn resuming_says_continue_in_each_interrupted_thread_and_keeps_drafts() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let dom = {
+            let _entered = runtime.enter();
+            let mut dom = VirtualDom::new(window);
+            dom.rebuild_in_place();
+            dom
+        };
+        let frame: Frame = dom.in_scope(ScopeId::APP, consume_context);
+        dom.in_scope(ScopeId::APP, || frame.publish(thread::Writing::default()));
+        let (_dir, mut held) = mailbox(vec![
+            posted(2, None, From::User, "clock drift"),
+            posted(3, None, From::User, "lint the docs"),
+            posted(4, None, From::User, "flaky test"),
+            // Written in last of the two interrupted.
+            posted(5, Some(4), From::User, "any news?"),
+        ]);
+        let thread = |n| ThreadId {
+            host: HOST,
+            message: id(n),
+        };
+        assert!(view::interrupted(&held, None).is_empty());
+        let interrupted = ThreadWork::Interrupted { since: UnixMs(9) };
+        held.heard(MailEvent::Work {
+            host: HostId(0),
+            threads: vec![
+                (id(2), interrupted.clone()),
+                (id(3), ThreadWork::StoppedByYou),
+                (id(4), interrupted),
+            ],
+        });
+        assert_eq!(view::interrupted(&held, None), [thread(4), thread(2)]);
+        assert_eq!(view::interrupted(&held, Some(EndpointId([9; 32]))), []);
+        held.set_draft(
+            thread(2),
+            rho_chat::draft::Draft {
+                text: "half an answer".into(),
+                ..Default::default()
+            },
+        );
+        let mailbox = dom.in_runtime(|| Signal::new_in_scope(held, ScopeId::ROOT));
+        dom.in_runtime(|| resume_interrupted(frame, mailbox));
+        let said = |n| -> Vec<String> {
+            mailbox
+                .peek()
+                .local_in(thread(n))
+                .into_iter()
+                .map(|(_, outgoing)| rho_agent_types::content_text(&outgoing.content))
+                .collect()
+        };
+        assert_eq!(said(2), ["continue"]);
+        assert_eq!(said(4), ["continue"]);
+        assert!(said(3).is_empty(), "a stopped thread is not resumed");
+        assert_eq!(mailbox.peek().draft(thread(2)).text, "half an answer");
+        assert_eq!(
+            frame.echo_line().as_deref(),
+            Some("resumed 2 interrupted threads")
+        );
     }
 
     /// A reply to a host that cannot be reached waits to go again, and

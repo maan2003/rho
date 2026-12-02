@@ -775,7 +775,7 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
     }
     pool.replace_stale_worksets();
     pool.fail_interrupted_starts().await;
-    pool.fail_interrupted_turns().await;
+    pool.interrupt_lost_turns().await;
     let services = Arc::new(
         Services::new(
             db,

@@ -329,12 +329,14 @@ pub enum Said {
 /// the host refused, written again in place (`chat.flow Answer a
 /// message`), or the thread's opening words, written again in place to
 /// retry a start that failed, which stay as they were in the log: the
-/// retry carries the words as they now read, and no image.
+/// retry carries the words as they now read, and no image; or a command that says the words itself, leaving the
+/// draft as it is (`resume interrupted threads`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Written {
     Draft,
     Refused(OutgoingId),
     Opening,
+    Command,
 }
 
 /// What the user sent that a host refused.
@@ -1166,11 +1168,9 @@ impl Mailbox {
             .flat_map(|kept| kept.threads.values().cloned())
             .collect();
         claims.extend(
-            cards::outside_claims(
-                hosts
-                    .iter()
-                    .filter_map(|(endpoint, name)| Some((self.chat(*endpoint)?, name.as_str()))),
-            )
+            cards::outside_claims(hosts.iter().filter_map(|(endpoint, name)| {
+                Some((*endpoint, self.chat(*endpoint)?, name.as_str()))
+            }))
             .into_iter()
             .map(Arc::new),
         );
@@ -1274,6 +1274,7 @@ impl Mailbox {
                 content
             }
             Written::Opening => Draft::default().content(text),
+            Written::Command => vec![ContentPart::Text { text }],
         };
         let (_, kept) = self.outbox.keep(
             thread.host,
@@ -3067,7 +3068,7 @@ mod tests {
             ));
         }
         claims.extend(cards::outside_claims(hosts.iter().filter_map(
-            |(endpoint, name)| Some((mailbox.chat(*endpoint)?, name.as_str())),
+            |(endpoint, name)| Some((*endpoint, mailbox.chat(*endpoint)?, name.as_str())),
         )));
         claims
     }

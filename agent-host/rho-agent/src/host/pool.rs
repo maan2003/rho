@@ -221,9 +221,6 @@ fn has_turn(activity: rho_agent_types::Activity) -> bool {
     )
 }
 
-/// Why a turn a host that went down left in hand failed.
-const INTERRUPTED_TURN: &str = "the host restarted during this turn";
-
 /// What code the GUI ran printed, its traceback if it raised, and the
 /// first agent it created.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -848,28 +845,38 @@ impl AgentPool {
         });
     }
 
-    /// Ends as `failed` every turn a host that went down left in hand, as
-    /// a crash leaves them: no agent the host took over from the one it
-    /// re-executed has one, and so no work it lost goes on silently. An
-    /// agent that lost its turn waits for the user like any that failed,
-    /// and a reply wakes it (`DECISION-a-restart-does-not-resume-by-itself`).
-    pub async fn fail_interrupted_turns(self: &Arc<Self>) {
+    /// Ends as interrupted every turn a host that went down left in hand,
+    /// as a crash leaves them: no agent the host took over from the one it
+    /// re-executed has one, and so no work it lost goes on silently. Its
+    /// thread says `interrupted` rather than a stop each, so the user hears
+    /// of the restart once; a reply wakes the agent
+    /// (`DECISION-a-restart-does-not-resume-by-itself`).
+    pub async fn interrupt_lost_turns(self: &Arc<Self>) {
         let at_work = self.db.read().at_work();
         let taken_over: Vec<AgentId> = self.agents.lock().await.keys().copied().collect();
-        for (agent, since) in at_work {
+        let at = UnixMs::now();
+        for (agent, _) in at_work {
             if taken_over.contains(&agent) {
                 continue;
             }
-            let thread = {
-                let read = self.db.read();
-                read.agent(agent)
-                    .and_then(|_| mail::thread_for(&read, agent))
-            };
-            if let Some(thread) = thread {
-                self.post_failed(agent, thread, since, INTERRUPTED_TURN)
-                    .await;
-            }
+            let workset = self.db.read().agent(agent).map(|head| head.workset);
             let mut write = self.db.write().await;
+            if let Some(workset) = workset {
+                let interrupted = Record {
+                    at,
+                    event: Event::Notice {
+                        agent,
+                        notice: crate::entry::Notice::Interrupted,
+                    },
+                };
+                if let Err(error) = write.append(workset, &interrupted) {
+                    eprintln!(
+                        "rho-agent: note the lost turn of {}: {error:#}",
+                        agent.encoded()
+                    );
+                    continue;
+                }
+            }
             write.set_at_work(agent, None);
             write.commit();
         }
@@ -2078,9 +2085,9 @@ mod tests {
         assert!(spawned[..2].contains(&child) && spawned[..2].contains(&started));
         assert_eq!(spawned[2], grandchild, "nearest first");
         pool.stop_agent(lead).await.unwrap();
-        let ended = |agent| db.read().agent(agent).unwrap().last_turn?.ended_by_user;
+        let ended = |agent| db.read().agent(agent).unwrap().last_turn?.ended;
         for stopped in [lead, child, grandchild, started] {
-            assert_eq!(ended(stopped), Some(crate::store::EndedByUser::Stopped));
+            assert_eq!(ended(stopped), Some(crate::store::TurnEnd::Stopped));
             assert!(db.read().agent(stopped).unwrap().native.archived);
         }
         assert_eq!(ended(done), None, "it had ended itself");
@@ -2277,12 +2284,13 @@ mod tests {
         );
     }
 
-    /// A turn the host lost going down ends `failed` in the agent's
-    /// thread, once, though the host goes down again; a turn an agent
-    /// taken over still has goes on, and an agent with none says nothing.
+    /// A turn the host lost going down leaves the thread the agent works
+    /// in `interrupted`, with no stop in it, until the agent takes a turn
+    /// again; a turn an agent taken over still has goes on, and an agent
+    /// with none says nothing.
     #[tokio::test]
-    async fn a_turn_the_host_lost_ends_failed_in_its_thread() {
-        use rho_agent_types::Address;
+    async fn a_turn_the_host_lost_leaves_its_thread_interrupted() {
+        use rho_agent_types::{Address, ThreadWork};
 
         let dir = tempfile::tempdir().unwrap();
         let db = RhoDb::open(dir.path().join("db"));
@@ -2299,7 +2307,7 @@ mod tests {
             .unwrap();
         write.create_workset(workset, UnixMs(1), WorksetKind::Isolated, String::new());
         // The lost one was started from the first thread, and works in
-        // the second now: its failure is said where it works.
+        // the second now: its loss is said where it works.
         create(
             &mut write,
             workset,
@@ -2335,6 +2343,8 @@ mod tests {
         write.set_at_work(lost, Some(UnixMs(4)));
         write.commit();
 
+        let pool = open_pool(dir.path(), db.clone()).await;
+        pool.interrupt_lost_turns().await;
         let stops = |thread| -> Vec<rho_agent_types::Message> {
             db.read()
                 .thread_messages(Some(thread), 100)
@@ -2342,29 +2352,40 @@ mod tests {
                 .filter(|message| matches!(message.from, Address::System { .. }))
                 .collect()
         };
-        for _ in 0..2 {
-            let pool = open_pool(dir.path(), db.clone()).await;
-            pool.fail_interrupted_turns().await;
-            drop(pool);
-            let mut write = db.write().await;
-            write.set_at_work(lost, Some(UnixMs(4)));
-            write.commit();
-        }
-        let [stop] = &stops(other)[..] else {
-            panic!("one stop: {:?}", stops(other));
-        };
-        assert_eq!(
-            stop.from,
-            Address::System {
-                agent: lost,
-                stop: rho_agent_types::Stop::Failed,
-                since: UnixMs(4),
-            }
+        assert!(
+            stops(other).is_empty() && stops(thread).is_empty(),
+            "no stop"
         );
-        assert_eq!(stop.text(), format!("failed · {INTERRUPTED_TURN}"));
-        assert!(stops(thread).is_empty());
-        let pool = open_pool(dir.path(), db.clone()).await;
-        pool.fail_interrupted_turns().await;
         assert!(db.read().at_work().is_empty());
+        let ThreadWork::Interrupted { since } = (match &pool.thread_work().await[..] {
+            [(at, work)] if *at == other => work.clone(),
+            work => panic!("only the thread it works in: {work:?}"),
+        }) else {
+            panic!("interrupted");
+        };
+        assert!(since > UnixMs(4), "since the host came back: {since:?}");
+
+        // A host that goes down again before anyone answers still says it.
+        drop(pool);
+        let pool = open_pool(dir.path(), db.clone()).await;
+        pool.interrupt_lost_turns().await;
+        assert_eq!(
+            pool.thread_work().await,
+            [(other, ThreadWork::Interrupted { since })]
+        );
+
+        // A turn it takes after, as a reply wakes it, ends it.
+        let mut write = db.write().await;
+        write
+            .append(
+                workset,
+                &Record {
+                    at: UnixMs(since.0 + 1),
+                    event: Event::carrying(lost, Vec::new()),
+                },
+            )
+            .unwrap();
+        write.commit();
+        assert_eq!(pool.thread_work().await, []);
     }
 }

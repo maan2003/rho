@@ -213,6 +213,13 @@ pub enum ThreadWork {
     /// The user cancelled the request the thread's agent had in flight,
     /// and none works in it now.
     CancelledByYou,
+    /// The host went down while the thread's agent had a turn in hand,
+    /// and none works in it now: it waits for the user to resume it. The
+    /// user hears of it once a host, not once a thread.
+    Interrupted {
+        /// When the host came back up without the turn, on its clock.
+        since: UnixMs,
+    },
     /// The thread's agent cannot get an answer from its model: it has
     /// retried for [`crate::STUCK_AFTER`] or longer, or its provider
     /// refused it. Calm while it retries; the user hears of it, once for
@@ -242,6 +249,7 @@ impl ThreadWork {
             Self::Working => "working",
             Self::StoppedByYou => "stopped by you",
             Self::CancelledByYou => "cancelled",
+            Self::Interrupted { .. } => "interrupted",
             Self::Stuck { .. } => "stuck",
             Self::AllowanceEmpty { .. } => "allowance empty",
         }

@@ -16,8 +16,8 @@ use super::AgentPool;
 use crate::ipc::protocol::Control;
 use crate::record::{Event, Record};
 use crate::store::{
-    EndedByUser, LabelRead as _, LastTurn, MailRead as _, MailWrite as _, NewMessage,
-    StoreRead as _, StoreWrite as _,
+    LabelRead as _, LastTurn, MailRead as _, MailWrite as _, NewMessage, StoreRead as _,
+    StoreWrite as _, TurnEnd,
 };
 use crate::{InferenceState, RuntimeState};
 
@@ -111,8 +111,7 @@ impl AgentPool {
     }
 
     /// A `failed` stop of `agent` in `thread`, for a failure the agent did
-    /// not get to say itself: it could not load, or the host went down
-    /// under its turn.
+    /// not get to say itself: it could not load.
     /// It is one stop for each `since`, the moment the failure began.
     pub(super) async fn post_failed(
         &self,
@@ -475,8 +474,9 @@ fn stop_mail(doing: Doing, runtime: &RuntimeState, now: UnixMs) -> Option<(Stop,
 /// [`rho_agent_types::OUTAGE_AFTER`]. Of two agents in one thread, one
 /// that waits on an allowance says it, then one that is stuck, then one at
 /// work: what holds the work up shows, though another agent works on.
-/// Else the thread says what the user ended, when that is the newest in
-/// it: a turn any agent there takes after a stop is newer.
+/// Else the thread says what ended its work before its time, the user or
+/// the host going down, when that is the newest in it: a turn any agent
+/// there takes after it is newer.
 fn work_of_threads<'a>(
     now: UnixMs,
     doing: &HashMap<AgentId, Doing>,
@@ -490,11 +490,12 @@ fn work_of_threads<'a>(
         match work {
             ThreadWork::CancelledByYou => (0, None),
             ThreadWork::StoppedByYou => (1, None),
-            ThreadWork::Working => (2, None),
-            ThreadWork::Stuck { since, .. } => (3, Some(std::cmp::Reverse((*since, "")))),
+            ThreadWork::Interrupted { .. } => (2, None),
+            ThreadWork::Working => (3, None),
+            ThreadWork::Stuck { since, .. } => (4, Some(std::cmp::Reverse((*since, "")))),
             // The one that has waited longest, so the thread says one.
             ThreadWork::AllowanceEmpty { account, since } => {
-                (4, Some(std::cmp::Reverse((*since, account.as_str()))))
+                (5, Some(std::cmp::Reverse((*since, account.as_str()))))
             }
         }
     }
@@ -515,9 +516,10 @@ fn work_of_threads<'a>(
         }
     }
     for (thread, turn) in newest {
-        match turn.ended_by_user {
-            Some(EndedByUser::Stopped) => say(thread, ThreadWork::StoppedByYou),
-            Some(EndedByUser::Cancelled) => say(thread, ThreadWork::CancelledByYou),
+        match turn.ended {
+            Some(TurnEnd::Stopped) => say(thread, ThreadWork::StoppedByYou),
+            Some(TurnEnd::Cancelled) => say(thread, ThreadWork::CancelledByYou),
+            Some(TurnEnd::Interrupted) => say(thread, ThreadWork::Interrupted { since: turn.at }),
             None => {}
         }
     }
@@ -1171,7 +1173,8 @@ mod tests {
     /// at work; a thread the user stopped says what an agent there does
     /// since, else that the user stopped it, or cancelled its request,
     /// though the agent is not loaded, as after a restart, until any agent
-    /// there takes a turn after that.
+    /// there takes a turn after that; a turn the host lost going down
+    /// says so the same way.
     #[test]
     fn each_thread_says_what_its_agents_do() {
         use rho_agent_types::{AgentIdDomain, ChatSeq, OUTAGE_AFTER};
@@ -1186,14 +1189,16 @@ mod tests {
         };
         let now = UnixMs(base + 1_000) + rho_agent_types::STUCK_AFTER;
         // Agent n works in thread n, but 5 and 6 share thread 5, 13 and
-        // 14 thread 13, 15 and 16 thread 15, and 17 is 2's.
+        // 14 thread 13, 15 and 16 thread 15, 19 and 21 thread 19, and 17
+        // is 2's.
         let thread_of = |agent_id: AgentId| {
-            (1..=17).find(|n| agent(*n) == agent_id).map(|n| {
+            (1..=21).find(|n| agent(*n) == agent_id).map(|n| {
                 thread(match n {
                     6 => 5,
                     14 => 13,
                     16 => 15,
                     17 => 2,
+                    21 => 19,
                     n => n,
                 })
             })
@@ -1224,20 +1229,25 @@ mod tests {
             (agent(9), Outside::Model(ModelTrouble::Key)),
         ]
         .into();
-        let turn = |at, ended_by_user| LastTurn {
+        let turn = |at, ended| LastTurn {
             at: UnixMs(at),
-            ended_by_user,
+            ended,
         };
         let turns: BTreeMap<AgentId, LastTurn> = [
-            (agent(7), turn(5, Some(EndedByUser::Stopped))),
-            (agent(11), turn(5, Some(EndedByUser::Stopped))),
-            (agent(12), turn(5, Some(EndedByUser::Cancelled))),
+            (agent(7), turn(5, Some(TurnEnd::Stopped))),
+            (agent(11), turn(5, Some(TurnEnd::Stopped))),
+            (agent(12), turn(5, Some(TurnEnd::Cancelled))),
             // The user cancelled 13's request after stopping 14.
-            (agent(13), turn(6, Some(EndedByUser::Cancelled))),
-            (agent(14), turn(5, Some(EndedByUser::Stopped))),
+            (agent(13), turn(6, Some(TurnEnd::Cancelled))),
+            (agent(14), turn(5, Some(TurnEnd::Stopped))),
             // 16 took a turn after the user stopped 15, and is done.
-            (agent(15), turn(5, Some(EndedByUser::Stopped))),
+            (agent(15), turn(5, Some(TurnEnd::Stopped))),
             (agent(16), turn(6, None)),
+            // The host went down under 18's turn and 19's; 21 took a turn
+            // in 19's thread since.
+            (agent(18), turn(5, Some(TurnEnd::Interrupted))),
+            (agent(19), turn(5, Some(TurnEnd::Interrupted))),
+            (agent(21), turn(6, None)),
         ]
         .into();
         let stuck = |provider: &str, trouble, since| ThreadWork::Stuck {
@@ -1296,6 +1306,7 @@ mod tests {
                 (thread(11), ThreadWork::Working),
                 (thread(12), ThreadWork::CancelledByYou),
                 (thread(13), ThreadWork::CancelledByYou),
+                (thread(18), ThreadWork::Interrupted { since: UnixMs(5) }),
                 (thread(20), ThreadWork::Working),
             ]
         );

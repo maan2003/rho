@@ -66,21 +66,24 @@ pub struct AgentHead {
     pub last_turn: Option<LastTurn>,
 }
 
-/// When an agent last started a turn or had its work ended by the user,
-/// and which. Its thread says what the newest of its agents' says: a stop
+/// When an agent last started a turn or had it ended before its time,
+/// and which. Its thread says what the newest of its agents' says: an end
 /// until any agent there takes a turn after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct LastTurn {
     pub at: UnixMs,
-    pub ended_by_user: Option<EndedByUser>,
+    #[senax(rename = "ended_by_user")]
+    pub ended: Option<TurnEnd>,
 }
 
-/// What the user ended of an agent's work: all of it (`stop agent`), or
-/// the request it had in flight (`cancel agent request`).
+/// What ended an agent's work before its time: the user, all of it (`stop
+/// agent`) or the request it had in flight (`cancel agent request`), or
+/// the host going down under its turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum EndedByUser {
+pub enum TurnEnd {
     Stopped,
     Cancelled,
+    Interrupted,
 }
 
 /// The native replay position and recovery facts, derived from the agent's
@@ -135,7 +138,7 @@ impl NativeCursor {
 
 impl AgentHead {
     fn fold(&mut self, pos: Wpos, at: UnixMs, event: &Event<'_>) {
-        let turn = |ended_by_user| Some(LastTurn { at, ended_by_user });
+        let turn = |ended| Some(LastTurn { at, ended });
         self.last = pos;
         self.native.observe(pos, event);
         match event {
@@ -154,11 +157,15 @@ impl AgentHead {
             Event::Notice {
                 notice: Notice::StoppedByUser,
                 ..
-            } => self.last_turn = turn(Some(EndedByUser::Stopped)),
+            } => self.last_turn = turn(Some(TurnEnd::Stopped)),
             Event::Notice {
                 notice: Notice::Cancelled,
                 ..
-            } => self.last_turn = turn(Some(EndedByUser::Cancelled)),
+            } => self.last_turn = turn(Some(TurnEnd::Cancelled)),
+            Event::Notice {
+                notice: Notice::Interrupted,
+                ..
+            } => self.last_turn = turn(Some(TurnEnd::Interrupted)),
             Event::Notice {
                 notice: Notice::FreshNotebook,
                 ..
