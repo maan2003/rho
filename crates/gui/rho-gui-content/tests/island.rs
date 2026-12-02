@@ -136,6 +136,25 @@ fn a_jsx_mock_renders_its_default_export_and_talks_back() {
     assert_eq!(document.take_js_errors(), Vec::<String>::new());
 }
 
+/// A mock in TSX runs as one in JSX: its types are gone before it does.
+#[test]
+fn a_tsx_mock_runs_without_its_types() {
+    let mut document = run(r#"
+        interface Props { names: readonly string[] }
+        const NAMES = ["A", "B"] as const;
+        export default function Pick({ names = NAMES }: Partial<Props>) {
+          const [picked, setPicked] = useState<string | null>(null);
+          return (
+            <p id="row" onClick={() => setPicked(names[1] as string)}>
+              {names.join(",")}:{picked ?? "none"}
+            </p>
+          );
+        }
+    "#);
+    assert_eq!(text_of(&document, "#row"), "A,B:none");
+    assert_eq!(document.take_js_errors(), Vec::<String>::new());
+}
+
 /// A mock that is no JSX says where, and the island never starts.
 #[test]
 fn a_jsx_syntax_error_is_refused_with_its_line() {

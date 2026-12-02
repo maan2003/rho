@@ -30,10 +30,10 @@ export default function Pick() {
 ```
 ````
 
-- The block is a script in JSX, with Preact 10 behind it. Export the page as `export default`: a component (`export default function App() { ... }`, or an arrow) is rendered as `<App />`, and an element (`export default <p>Done</p>;`) is rendered as it is, into the page's empty `<body>`. Without a default export nothing shows unless the script calls `render(<App />, document.body)` itself.
+- The block is a script in JSX, or in TSX: type annotations, interfaces, generics such as `useState<string>("")`, `as const` and enums all work, and are stripped before it runs (nothing checks the types). Preact 10 is behind it. Export the page as `export default`: a component (`export default function App() { ... }`, or an arrow) is rendered as `<App />`, and an element (`export default <p>Done</p>;`) is rendered as it is, into the page's empty `<body>`. Without a default export nothing shows unless the script calls `render(<App />, document.body)` itself.
 - In scope without imports: `h`, `Fragment` (`<>...</>` works too), `render`, `Component`, `createContext`, `createRef`, every Preact hook (`useState`, `useEffect`, `useMemo`, `useRef`, `useCallback`, `useReducer`, `useContext`, `useLayoutEffect`, `useId`), and `rho`. An import from `preact` or `preact/hooks` is allowed but needless; any other import stops the mock.
 - Style with `<style>{`...`}</style>` inside the JSX, or a `style` string or object. `class` and `className` both work.
-- A block that does not parse as JSX runs nothing and shows the line at fault under it, as `mock stopped: line 3: …`.
+- A block that does not parse as TSX runs nothing and shows the line at fault under it, as `mock stopped: line 3: …`.
 - Nothing loads: no network, no files, no images or stylesheets by URL, no clipboard, no file picker, no links that open.
 - A script that keeps the page busy for more than 2 s is stopped, and its last drawing stays with `mock stopped: busy for more than 2 s`. Keep work small; use timers for anything periodic.
 - The mock runs only while the user has the thread in view. When they leave the thread it stops; when they come back it starts again from its source, so keep any state you need in what you send back, not in the page.

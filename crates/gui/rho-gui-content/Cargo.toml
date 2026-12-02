@@ -23,14 +23,16 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
 ] }
 futures.workspace = true
 keyboard-types = "0.8"
-# A mock is JSX. The parser finds its elements, imports and exports; the
-# island lowers them to `preact.h` calls in the source text itself
-# (`island::jsx`), so no transformer or code generator is needed.
+# A mock is TSX: parsed, its JSX lowered to `preact.h` calls and its types
+# stripped by the transformer, and printed (`island::jsx`).
 oxc_allocator = "0.161"
 oxc_ast = "0.161"
-oxc_ast_visit = "0.161"
+oxc_codegen = { version = "0.161", default-features = false }
+oxc_diagnostics = "0.161"
 oxc_parser = { version = "0.161", default-features = false }
+oxc_semantic = "0.161"
 oxc_span = "0.161"
+oxc_transformer = { version = "0.161", default-features = false }
 rho-chat.workspace = true
 url.workspace = true
 
