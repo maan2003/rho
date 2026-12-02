@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::shell::{
