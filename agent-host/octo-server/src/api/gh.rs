@@ -1,6 +1,7 @@
 //! GitHub REST operations from the same pinned metadata used by ghapi.
 //! Reads and writes share a method/path allowlist. Credentials and signed
-//! redirects stay on the host; only selected APIs are exposed.
+//! redirects stay on the host; only selected APIs are exposed. Workflow
+//! dispatch is in the metadata but only its own handler serves it.
 use std::sync::{Arc, OnceLock};
 
 use axum::body::Bytes;
@@ -9,6 +10,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::{Json, Router};
+use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +30,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/merge-queue-entry",
             get(get_merge_queue_entry),
+        )
+        .route(
+            "/repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches",
+            axum::routing::post(dispatch_workflow).fallback(unavailable),
         )
         .route(
             "/user-attachments/files/{id}/{name}",
@@ -191,7 +197,7 @@ async fn rest(
 ) -> Response {
     let Some((op, parts)) = operations()
         .iter()
-        .filter(|op| op.verb == method.as_str())
+        .filter(|op| op.verb == method.as_str() && !dispatch_operation(op))
         .find_map(|op| {
             match_path(&op.path, uri.path().trim_start_matches('/')).map(|parts| (op, parts))
         })
@@ -361,6 +367,12 @@ fn signed_location(state: &AppState, upstream: &reqwest::Response) -> Option<req
         && url.password().is_none()
         && matches!(url.scheme(), "https" | "http"))
     .then_some(url)
+}
+
+/// `actions.create_workflow_dispatch`, which only [`dispatch_workflow`]
+/// serves: the generic path would forward it without the marker check.
+fn dispatch_operation(op: &Operation) -> bool {
+    op.group == "actions" && op.name == "create_workflow_dispatch"
 }
 
 fn download_operation(op: &Operation) -> bool {
@@ -813,6 +825,255 @@ async fn get_merge_queue_entry(
     .into_response()
 }
 
+/// The line a workflow file carries on its repository's default branch when
+/// the repository's maintainers let agents dispatch it. It must be the whole
+/// line, unindented.
+const DISPATCH_MARKER: &str = "# rho: agents may dispatch";
+
+/// A workflow named by its file in `.github/workflows`, as the dispatch API
+/// takes it. A numeric workflow id would leave the file unknown.
+struct WorkflowFile(String);
+
+impl WorkflowFile {
+    fn new(name: String) -> Option<Self> {
+        let (stem, extension) = name.rsplit_once('.')?;
+        let plain = !stem.is_empty()
+            && name.len() <= 255
+            && matches!(extension, "yml" | "yaml")
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+        plain.then_some(Self(name))
+    }
+
+    fn path(&self) -> String {
+        format!(".github/workflows/{}", self.0)
+    }
+}
+
+/// An owner or repository name that stays one path component.
+fn path_component(name: &str) -> bool {
+    !name.is_empty()
+        && !matches!(name, "." | "..")
+        && !name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+}
+
+#[derive(Deserialize)]
+struct RepositoryBranch {
+    default_branch: String,
+}
+
+#[derive(Deserialize)]
+struct WorkflowContent {
+    sha: String,
+    encoding: String,
+    content: String,
+}
+
+/// One GET on the REST API with the host's token. `Ok(None)` is GitHub's 404;
+/// any other failure is the response the agent gets.
+async fn read_json<T: DeserializeOwned>(
+    state: &AppState,
+    token: &str,
+    segments: &[&str],
+    git_ref: Option<&str>,
+) -> Result<Option<T>, Box<Response>> {
+    let mut url = state.github_api_url.clone();
+    url.path_segments_mut()
+        .expect("GitHub base is hierarchical")
+        .clear()
+        .extend(segments);
+    if let Some(git_ref) = git_ref {
+        url.query_pairs_mut().append_pair("ref", git_ref);
+    }
+    let upstream = state
+        .client
+        .get(url)
+        .bearer_auth(token)
+        .header(header::USER_AGENT, "octo-gh")
+        .header("x-github-api-version", "2022-11-28")
+        .header(header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|_| Box::new(StatusCode::BAD_GATEWAY.into_response()))?;
+    let status = upstream.status();
+    let bytes = upstream
+        .bytes()
+        .await
+        .map_err(|_| Box::new(StatusCode::BAD_GATEWAY.into_response()))?;
+    if status == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        let clean = String::from_utf8_lossy(&bytes).replace(token, "[redacted]");
+        return Err(Box::new(if status.is_redirection() {
+            StatusCode::BAD_GATEWAY.into_response()
+        } else {
+            github_error(status, clean.as_bytes())
+        }));
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| Box::new(StatusCode::BAD_GATEWAY.into_response()))
+}
+
+/// The workflow file at `git_ref`, or why it cannot be checked.
+async fn read_workflow(
+    state: &AppState,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    workflow: &WorkflowFile,
+    git_ref: &str,
+) -> Result<(String, String), Box<Response>> {
+    let Some(file) = read_json::<WorkflowContent>(
+        state,
+        token,
+        &[
+            "repos",
+            owner,
+            repo,
+            "contents",
+            ".github",
+            "workflows",
+            &workflow.0,
+        ],
+        Some(git_ref),
+    )
+    .await?
+    else {
+        return Err(Box::new(denied(&format!(
+            "workflow {} does not exist at {git_ref}",
+            workflow.path()
+        ))));
+    };
+    // GitHub sends files over 1 MB without content; no workflow is that big.
+    if file.encoding != "base64" {
+        return Err(Box::new(denied(&format!(
+            "workflow {} at {git_ref} is too large to check",
+            workflow.path()
+        ))));
+    }
+    let encoded: String = file
+        .content
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+        return Err(Box::new(StatusCode::BAD_GATEWAY.into_response()));
+    };
+    Ok((file.sha, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Starts a `workflow_dispatch` run of a workflow its maintainers marked for
+/// agents. The mark is [`DISPATCH_MARKER`] in the file on the default branch,
+/// where review owns it, and the file at the dispatched ref must be that same
+/// blob, so a branch cannot loosen or rewrite the workflow it runs. The
+/// scripts and actions the workflow runs still come from the ref.
+async fn dispatch_workflow(
+    State(state): State<Arc<AppState>>,
+    Path((owner, repo, workflow_id)): Path<(String, String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if uri.query().is_some() || !path_component(&owner) || !path_component(&repo) {
+        return forbidden();
+    }
+    let Some(workflow) = WorkflowFile::new(workflow_id) else {
+        return denied(
+            "workflow_id must be a workflow file name in .github/workflows, such as release.yml; numeric ids are refused",
+        );
+    };
+    let request = serde_json::from_slice::<Value>(&body).ok();
+    let Some(git_ref) = request
+        .as_ref()
+        .and_then(|request| request.get("ref"))
+        .and_then(Value::as_str)
+        .filter(|git_ref| !git_ref.is_empty())
+        .map(str::to_owned)
+    else {
+        return denied("a workflow dispatch needs a JSON body with a string ref");
+    };
+    if let Err(reason) = state.admit(&headers, &owner, &repo, GitAccess::Reach).await {
+        return denied(&reason);
+    }
+    let token = match state.get_token().await {
+        Ok(token) => token,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let default_branch = match read_json::<RepositoryBranch>(
+        &state,
+        &token,
+        &["repos", &owner, &repo],
+        None,
+    )
+    .await
+    {
+        Ok(Some(repository)) => repository.default_branch,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(response) => return *response,
+    };
+    let (reviewed, text) =
+        match read_workflow(&state, &token, &owner, &repo, &workflow, &default_branch).await {
+            Ok(file) => file,
+            Err(response) => return *response,
+        };
+    if !text.lines().any(|line| line == DISPATCH_MARKER) {
+        return denied(&format!(
+            "workflow {} is not marked dispatchable on {default_branch}: its maintainers add the line `{DISPATCH_MARKER}` to let agents dispatch it",
+            workflow.path()
+        ));
+    }
+    let (dispatched, _) =
+        match read_workflow(&state, &token, &owner, &repo, &workflow, &git_ref).await {
+            Ok(file) => file,
+            Err(response) => return *response,
+        };
+    if dispatched != reviewed {
+        return denied(&format!(
+            "workflow {} at {git_ref} differs from {default_branch}; agents may dispatch only the workflow as it is on {default_branch}",
+            workflow.path()
+        ));
+    }
+    let op = operations()
+        .iter()
+        .find(|op| dispatch_operation(op))
+        .expect("bundled ghapi metadata has workflow dispatch");
+    let mut url = state.github_api_url.clone();
+    url.path_segments_mut()
+        .expect("GitHub base is hierarchical")
+        .clear()
+        .extend([
+            "repos",
+            &owner,
+            &repo,
+            "actions",
+            "workflows",
+            &workflow.0,
+            "dispatches",
+        ]);
+    // Send the body as parsed, so GitHub reads the ref that was checked even
+    // if the agent's JSON repeats a key.
+    let upstream = match state
+        .client
+        .post(url)
+        .bearer_auth(&token)
+        .header(header::USER_AGENT, "octo-gh")
+        .header("x-github-api-version", "2022-11-28")
+        .header(header::ACCEPT, "application/vnd.github+json")
+        .json(&request)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+    };
+    relay(state, upstream, &token, op).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -849,7 +1110,7 @@ mod tests {
                 writes += 1;
             }
         }
-        assert_eq!((reads, writes), (91, 42));
+        assert_eq!((reads, writes), (91, 43));
         let uploads: Vec<_> = operations()
             .iter()
             .filter(|op| op.group == "attachments")
@@ -1804,6 +2065,331 @@ mod tests {
         upstream_task.abort();
     }
 
+    /// A fake GitHub whose default branch is `trunk`, holding workflow files
+    /// per (file, ref) as (blob sha, text). It answers dispatches with 204
+    /// and records every request.
+    async fn workflow_github(
+        files: &'static [(&'static str, &'static str, &'static str, &'static str)],
+    ) -> (
+        String,
+        JoinHandle<()>,
+        Arc<tokio::sync::Mutex<Vec<(Method, String, Value)>>>,
+    ) {
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let seen = captured.clone();
+        let (upstream, task) = serve(Router::new().fallback(any(
+            move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+                let seen = seen.clone();
+                async move {
+                    assert_eq!(
+                        headers.get(header::AUTHORIZATION).unwrap(),
+                        "Bearer host-token-test"
+                    );
+                    let path = uri.path().to_owned();
+                    seen.lock().await.push((
+                        method.clone(),
+                        uri.to_string(),
+                        serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                    ));
+                    if method == Method::GET && path == "/repos/acme/widget" {
+                        return Json(json!({"full_name":"acme/widget","default_branch":"trunk"}))
+                            .into_response();
+                    }
+                    if method == Method::POST {
+                        return StatusCode::NO_CONTENT.into_response();
+                    }
+                    let git_ref = uri
+                        .query()
+                        .and_then(|query| query.strip_prefix("ref="))
+                        .map(|git_ref| {
+                            percent_encoding::percent_decode_str(git_ref)
+                                .decode_utf8()
+                                .unwrap()
+                                .into_owned()
+                        });
+                    let found = files.iter().find(|(file, at, _, _)| {
+                        path == format!("/repos/acme/widget/contents/.github/workflows/{file}")
+                            && git_ref.as_deref() == Some(*at)
+                    });
+                    match found {
+                        Some((file, _, sha, text)) => {
+                            // GitHub wraps base64 content at 60 columns.
+                            let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+                            let wrapped = encoded
+                                .as_bytes()
+                                .chunks(60)
+                                .map(|line| std::str::from_utf8(line).unwrap())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            Json(json!({
+                                "type":"file","name":file,"sha":sha,
+                                "encoding":"base64","content":format!("{wrapped}\n"),
+                            }))
+                            .into_response()
+                        }
+                        None => (StatusCode::NOT_FOUND, Json(json!({"message":"Not Found"})))
+                            .into_response(),
+                    }
+                }
+            },
+        )))
+        .await;
+        (upstream, task, captured)
+    }
+
+    const MARKED: &str =
+        "name: Release edge\n# rho: agents may dispatch\r\non:\n  workflow_dispatch:\njobs: {}\n";
+    const UNMARKED: &str = "name: Release\n  # rho: agents may dispatch\n# rho: agents may dispatch please\non:\n  workflow_dispatch:\n";
+
+    /// Only a workflow marked on the default branch, dispatched at a ref
+    /// where it is the same blob, reaches GitHub's dispatch API, with the
+    /// body as sent; each refusal says why and dispatches nothing.
+    #[tokio::test]
+    async fn workflow_dispatch_requires_the_default_branch_marker_and_the_same_file() {
+        static FILES: &[(&str, &str, &str, &str)] = &[
+            ("release-edge.yml", "trunk", "blob-edge", MARKED),
+            ("release-edge.yml", "rho/topic", "blob-edge", MARKED),
+            ("release-edge.yml", "rho/rewrite", "blob-edge-2", MARKED),
+            ("release.yaml", "trunk", "blob-release", UNMARKED),
+            ("release.yaml", "rho/topic", "blob-release-2", MARKED),
+        ];
+        let (upstream, upstream_task, captured) = workflow_github(FILES).await;
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gate: crate::Gate = {
+            let asked = asked.clone();
+            Arc::new(move |agent, repo, access| {
+                asked.lock().unwrap().push((agent, repo, access));
+                Box::pin(async { Ok(()) })
+            })
+        };
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            gate,
+            upstream.parse().unwrap(),
+        ))
+        .await;
+        let client = reqwest::Client::new();
+        let dispatch = |workflow: &str, body: Value| {
+            client
+                .post(format!(
+                    "{base}/repos/acme/widget/actions/workflows/{workflow}/dispatches"
+                ))
+                .header("x-rho-agent", "00img8eiae3n")
+                .json(&body)
+                .send()
+        };
+
+        let payload =
+            json!({"ref":"rho/topic","inputs":{"flavor":"debug"},"return_run_details":false});
+        let response = dispatch("release-edge.yml", payload.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            *captured.lock().await,
+            [
+                (Method::GET, "/repos/acme/widget".to_owned(), Value::Null),
+                (
+                    Method::GET,
+                    "/repos/acme/widget/contents/.github/workflows/release-edge.yml?ref=trunk"
+                        .to_owned(),
+                    Value::Null
+                ),
+                (
+                    Method::GET,
+                    "/repos/acme/widget/contents/.github/workflows/release-edge.yml?ref=rho%2Ftopic"
+                        .to_owned(),
+                    Value::Null
+                ),
+                (
+                    Method::POST,
+                    "/repos/acme/widget/actions/workflows/release-edge.yml/dispatches".to_owned(),
+                    payload
+                ),
+            ]
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [(
+                Some("00img8eiae3n".to_owned()),
+                "acme/widget".to_owned(),
+                GitAccess::Reach
+            )]
+        );
+
+        for (workflow, git_ref, reason) in [
+            (
+                "release.yaml",
+                "trunk",
+                "workflow .github/workflows/release.yaml is not marked dispatchable on trunk: its maintainers add the line `# rho: agents may dispatch` to let agents dispatch it",
+            ),
+            // The marker on the branch alone does not count.
+            (
+                "release.yaml",
+                "rho/topic",
+                "workflow .github/workflows/release.yaml is not marked dispatchable on trunk: its maintainers add the line `# rho: agents may dispatch` to let agents dispatch it",
+            ),
+            (
+                "release-edge.yml",
+                "rho/rewrite",
+                "workflow .github/workflows/release-edge.yml at rho/rewrite differs from trunk; agents may dispatch only the workflow as it is on trunk",
+            ),
+            (
+                "release-edge.yml",
+                "rho/gone",
+                "workflow .github/workflows/release-edge.yml does not exist at rho/gone",
+            ),
+            (
+                "missing.yml",
+                "rho/topic",
+                "workflow .github/workflows/missing.yml does not exist at trunk",
+            ),
+        ] {
+            let response = dispatch(workflow, json!({"ref": git_ref})).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{workflow} {git_ref}"
+            );
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"message": reason}),
+                "{workflow} {git_ref}"
+            );
+        }
+        let dispatched = |calls: &[(Method, String, Value)]| {
+            calls
+                .iter()
+                .filter(|(method, _, _)| *method == Method::POST)
+                .count()
+        };
+        assert_eq!(dispatched(&captured.lock().await), 1);
+
+        // Refused before the gate, the token or GitHub hear of it.
+        let before = captured.lock().await.len();
+        for (workflow, body, reason) in [
+            (
+                "7",
+                json!({"ref":"rho/topic"}),
+                "workflow_id must be a workflow file name in .github/workflows, such as release.yml; numeric ids are refused",
+            ),
+            (
+                "release-edge",
+                json!({"ref":"rho/topic"}),
+                "workflow_id must be a workflow file name in .github/workflows, such as release.yml; numeric ids are refused",
+            ),
+            (
+                "sub%2Frelease-edge.yml",
+                json!({"ref":"rho/topic"}),
+                "workflow_id must be a workflow file name in .github/workflows, such as release.yml; numeric ids are refused",
+            ),
+            (
+                "release-edge.yml",
+                json!({}),
+                "a workflow dispatch needs a JSON body with a string ref",
+            ),
+            (
+                "release-edge.yml",
+                json!({"ref": 7}),
+                "a workflow dispatch needs a JSON body with a string ref",
+            ),
+            (
+                "release-edge.yml",
+                json!({"ref": ""}),
+                "a workflow dispatch needs a JSON body with a string ref",
+            ),
+            (
+                "release-edge.yml",
+                json!(["ref", "rho/topic"]),
+                "a workflow dispatch needs a JSON body with a string ref",
+            ),
+        ] {
+            let response = dispatch(workflow, body.clone()).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{workflow} {body}"
+            );
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"message": reason}),
+                "{workflow} {body}"
+            );
+        }
+        let response = client
+            .post(format!(
+                "{base}/repos/acme/widget/actions/workflows/release-edge.yml/dispatches"
+            ))
+            .body("not JSON")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(captured.lock().await.len(), before);
+        assert_eq!(asked.lock().unwrap().len(), 6);
+        task.abort();
+        upstream_task.abort();
+    }
+
+    /// The generic allowlist never forwards a dispatch, even though the
+    /// shared metadata lists it: reached directly or by another method, it
+    /// refuses without reading the token.
+    #[tokio::test]
+    async fn generic_rest_path_never_forwards_a_workflow_dispatch() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let provider: crate::TokenProvider = Arc::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok("host-token-test".into())
+        });
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let state = Arc::new(AppState {
+            client: reqwest::Client::new(),
+            token_provider: provider.clone(),
+            gate: crate::open_gate(),
+            github_api_url: "http://127.0.0.1:1".parse().unwrap(),
+        });
+        assert!(operations().iter().any(dispatch_operation));
+        let (generic, generic_task) =
+            serve(Router::new().route("/{*path}", any(rest)).with_state(state)).await;
+        let (base, task) = serve(crate::router(
+            provider,
+            crate::open_gate(),
+            "http://127.0.0.1:1".parse().unwrap(),
+        ))
+        .await;
+        let client = reqwest::Client::new();
+        for (method, url) in [
+            (
+                Method::POST,
+                format!(
+                    "{generic}/repos/acme/widget/actions/workflows/release-edge.yml/dispatches"
+                ),
+            ),
+            (
+                Method::POST,
+                format!("{generic}/repos/acme/widget/actions/workflows/7/dispatches"),
+            ),
+            (
+                Method::GET,
+                format!("{base}/repos/acme/widget/actions/workflows/release-edge.yml/dispatches"),
+            ),
+            (
+                Method::PUT,
+                format!("{base}/repos/acme/widget/actions/workflows/release-edge.yml/dispatches"),
+            ),
+        ] {
+            let response = client
+                .request(method.clone(), &url)
+                .json(&json!({"ref":"main"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {url}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        task.abort();
+        generic_task.abort();
+    }
+
     #[tokio::test]
     async fn unavailable_methods_and_paths_never_obtain_credentials() {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -2032,11 +2618,6 @@ mod tests {
                 Method::PUT,
                 "repos/acme/widget/contents/file.txt",
                 json!({"message":"write","content":"YQ=="}),
-            ),
-            (
-                Method::POST,
-                "repos/acme/widget/actions/workflows/7/dispatches",
-                json!({"ref":"main"}),
             ),
             (
                 Method::POST,

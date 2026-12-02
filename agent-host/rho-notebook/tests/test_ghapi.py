@@ -23,10 +23,10 @@ class OctoGhApiTest(unittest.IsolatedAsyncioTestCase):
             [o for o in spec["ops"] if (o["group"], o["name"]) not in custom],
             key=lambda o: (o["group"], o["name"]),
         )}
-        self.assertEqual(len(spec["ops"]), 136)
-        self.assertEqual(len(upstream["ops"]), 133)
+        self.assertEqual(len(spec["ops"]), 137)
+        self.assertEqual(len(upstream["ops"]), 134)
         writes = {(op["group"], op["name"]) for op in upstream["ops"] if op["verb"] != "GET"}
-        self.assertEqual(len(writes), 42)
+        self.assertEqual(len(writes), 43)
         self.assertEqual({name for group, name in writes if group == "issues"},
                          {
                              "create", "update", "create_comment", "update_comment", "delete_comment",
@@ -38,7 +38,7 @@ class OctoGhApiTest(unittest.IsolatedAsyncioTestCase):
                          })
         self.assertEqual(sum(op["verb"] == "GET" for op in upstream["ops"]), 91)
         canonical = json.dumps(upstream, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        self.assertEqual(hashlib.sha256(canonical).hexdigest(), "d63f08f43c2ba055770debb52a9bd2e67d83b35b822048ff0e55bd3ad9dd4658")
+        self.assertEqual(hashlib.sha256(canonical).hexdigest(), "425ab9fe13cd29fc6a1e57bcff722df5e6382813fc322ab9c95e09a38912da4b")
         self.assertEqual({o["group"] for o in spec["ops"]},
                          {"actions", "checks", "git", "issues", "pulls", "reactions", "repos", "search"})
         draft = next(o for o in spec["ops"] if (o["group"], o["name"]) == ("pulls", "set_draft"))
@@ -864,7 +864,7 @@ class OctoGhApiTest(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
-    async def test_actions_inspection_logs_and_all_rerun_scopes(self):
+    async def test_actions_inspection_logs_reruns_and_dispatch(self):
         with tempfile.TemporaryDirectory() as directory:
             requests = []
 
@@ -910,6 +910,8 @@ class OctoGhApiTest(unittest.IsolatedAsyncioTestCase):
                         await api.actions.re_run_workflow(11, enable_debug_logging=True)
                         await api.actions.re_run_workflow_failed_jobs(11)
                         await api.actions.re_run_job_for_workflow_run(12, enable_debugger=True)
+                        await api.actions.create_workflow_dispatch(
+                            "release-edge.yml", ref="rho/topic", inputs={"flavor": "debug"})
             finally:
                 server.close()
                 await server.wait_closed()
@@ -928,6 +930,8 @@ class OctoGhApiTest(unittest.IsolatedAsyncioTestCase):
                     ("POST", "/repos/acme/widget/actions/runs/11/rerun", {"enable_debug_logging": True}),
                     ("POST", "/repos/acme/widget/actions/runs/11/rerun-failed-jobs", {}),
                     ("POST", "/repos/acme/widget/actions/jobs/12/rerun", {"enable_debugger": True}),
+                    ("POST", "/repos/acme/widget/actions/workflows/release-edge.yml/dispatches",
+                     {"ref": "rho/topic", "inputs": {"flavor": "debug"}}),
                 ],
             )
             self.assertTrue(all("authorization" not in headers for _, _, _, headers in requests))

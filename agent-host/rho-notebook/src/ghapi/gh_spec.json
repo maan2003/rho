@@ -3507,6 +3507,58 @@
       "docs_url": "https://docs.github.com/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow"
     },
     {
+      "group": "actions",
+      "name": "create_workflow_dispatch",
+      "path": "/repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches",
+      "verb": "POST",
+      "summary": "Create a workflow dispatch event",
+      "route_params": [
+        "owner",
+        "repo",
+        "workflow_id"
+      ],
+      "body_params": [
+        "ref",
+        "inputs",
+        "return_run_details"
+      ],
+      "request_content_type": "application/json",
+      "required_params": [
+        "owner",
+        "ref",
+        "repo",
+        "workflow_id"
+      ],
+      "param_types": {
+        "owner": "str",
+        "repo": "str",
+        "ref": "str",
+        "inputs": "dict",
+        "return_run_details": "bool"
+      },
+      "param_docs": {
+        "owner": "The account owner of the repository. The name is not case sensitive.",
+        "repo": "The name of the repository without the `.git` extension. The name is not case sensitive.",
+        "workflow_id": "The ID of the workflow. You can also pass the workflow file name as a string.",
+        "ref": "The git reference for the workflow. The reference can be a branch or tag name.",
+        "inputs": "Input keys and values configured in the workflow file. The maximum number of properties is 25. Any default properties configured in the workflow file will be used when `inputs` are omitted.",
+        "return_run_details": "Whether the response should include the workflow run ID and URLs."
+      },
+      "body_examples": {
+        "default": {
+          "summary": "",
+          "value": {
+            "ref": "topic-branch",
+            "inputs": {
+              "name": "Mona the Octocat",
+              "home": "San Francisco, CA"
+            }
+          }
+        }
+      },
+      "docs_url": "https://docs.github.com/rest/actions/workflows#create-a-workflow-dispatch-event"
+    },
+    {
       "group": "git",
       "name": "get_blob",
       "path": "/repos/{owner}/{repo}/git/blobs/{file_sha}",

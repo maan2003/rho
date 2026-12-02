@@ -28,7 +28,8 @@ pr = await api.pulls.get(PR_NUMBER)
 - `api.pr_status(number)` returns CI for that PR. Check `.check_runs` and
   `.statuses`; `.state` covers only legacy statuses, not the overall CI verdict.
 - Branch/ref/content writes, administration, and arbitrary GraphQL are
-  unavailable. Use the fixed `pulls.review_decision`, `pulls.set_draft`, and
+  unavailable. Workflow dispatch works only for workflows the repository
+  marks for agents (see [the reference](references/workflows.md#workflow-dispatch)). Use the fixed `pulls.review_decision`, `pulls.set_draft`, and
   `pulls.merge_queue_entry` helpers.
 
 ## Attachments
@@ -65,7 +66,7 @@ ask before trying. A lease covers only what Octo does with the host's GitHub
 token.
 
 Ask before every other shared-state write unless the specific action is already
-authorized, including reviews, reruns, deletions, and uploads. For uploads,
+authorized, including reviews, reruns, dispatches, deletions, and uploads. For uploads,
 approval must cover the file, repository, and private-data disclosure. Check the
 file for secrets. Before a merge, wait for project-required reviews and checks.
 Pass the reviewed head SHA; do not bypass repository rules. If `pulls.merge` says
