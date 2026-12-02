@@ -58,6 +58,9 @@ enum Phrase {
     /// The user typed this before any host's ledger answered: nothing is
     /// sealed with it until one does and its logs open with it.
     Unverified([u8; 16]),
+    /// The user said they are new before any host's ledger answered: their
+    /// phrase is made once one does and holds nothing.
+    New,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Channel {
@@ -77,6 +80,10 @@ struct Envelope {
     channel: Channel,
     payloads: Vec<Vec<u8>>,
 }
+/// Why a user who said they are new is asked for their phrase instead:
+/// a host holds what their other devices wrote.
+pub const NEW_REFUSED: &str = "your other devices hold a phrase already: type it";
+
 /// Whether this device holds the user's secret phrase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pairing {
@@ -91,6 +98,10 @@ pub enum Pairing {
     /// It holds a phrase that no host has checked yet. What it says stays
     /// on it until the first host's ledger answers.
     Unverified,
+    /// The user said they are new before any host's ledger answered. What
+    /// it says stays on it until the first one answers: holding nothing,
+    /// a phrase is made; holding what other devices wrote, it asks again.
+    New,
 }
 
 /// What the first host's answer did with a phrase held unverified.
@@ -107,6 +118,12 @@ pub enum Verified {
     /// The phrase opens none of what the other devices wrote. The device
     /// is back to not having answered.
     Refused(Secret),
+    /// The user is new, and the host holds nothing: this phrase is made
+    /// for them, and what this device said is sealed with it.
+    Made(Secret, Received),
+    /// The user said they are new, but the host holds what their other
+    /// devices wrote. The device is back to not having answered.
+    Taken,
 }
 #[derive(Default)]
 pub struct Received {
@@ -292,7 +309,7 @@ impl Ledger {
     pub fn secret(&self) -> Option<Secret> {
         match self.me().phrase {
             Phrase::Held(secret) => Some(Secret(secret)),
-            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) => None,
+            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) | Phrase::New => None,
         }
     }
     pub fn pairing(&self) -> Pairing {
@@ -301,6 +318,7 @@ impl Ledger {
             Phrase::Unasked => Pairing::Unasked,
             Phrase::Declined => Pairing::Unpaired,
             Phrase::Unverified(_) => Pairing::Unverified,
+            Phrase::New => Pairing::New,
         }
     }
     /// The user chose to keep this device to itself, for now: it is not
@@ -403,10 +421,7 @@ impl Ledger {
         // Its log starts even when it has said nothing, so that a device
         // that pairs later has something to check the phrase against.
         let received = self.keep_secret(secret, true, |write, _| {
-            anyhow::ensure!(
-                store::lengths_in(write).is_empty(),
-                "your other devices hold a phrase already: type it"
-            );
+            anyhow::ensure!(store::lengths_in(write).is_empty(), NEW_REFUSED);
             Ok(())
         });
         Ok((secret, received.await?))
@@ -437,7 +452,7 @@ impl Ledger {
                 held == secret.0,
                 "this device already holds another secret phrase"
             ),
-            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) => {
+            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) | Phrase::New => {
                 me.phrase = Phrase::Unverified(secret.0);
                 table.insert((), SenValue::borrowed(&me));
             }
@@ -446,16 +461,38 @@ impl Ledger {
         write.commit();
         Ok(())
     }
+    /// Holds that the user is new, said before any host's ledger answered:
+    /// [`Ledger::verify_unverified`] makes their phrase once one answers
+    /// holding nothing.
+    pub async fn hold_new(&self) -> anyhow::Result<()> {
+        let mut write = self.db.write().await;
+        let mut table = write.open_table(SELF);
+        let mut me = table.get(()).expect("ledger identity").value().into_owned();
+        anyhow::ensure!(
+            !matches!(me.phrase, Phrase::Held(_)),
+            "this device already holds a secret phrase"
+        );
+        me.phrase = Phrase::New;
+        table.insert((), SenValue::borrowed(&me));
+        drop(table);
+        write.commit();
+        Ok(())
+    }
     /// Checks a phrase held unverified against the logs a host lists, once
     /// it holds their first records: it is kept if it opens one of them or
     /// the host lists none, and refused once every first record is held
-    /// and none opens.
+    /// and none opens. A user who said they are new is given a phrase if
+    /// the host lists nothing, and asked again if it lists anything.
     pub async fn verify_unverified(
         &self,
         listed: &BTreeMap<LogId, u64>,
     ) -> anyhow::Result<Verified> {
-        let Phrase::Unverified(phrase) = self.me().phrase else {
-            return Ok(Verified::Nothing);
+        let phrase = match self.me().phrase {
+            Phrase::Unverified(phrase) => phrase,
+            Phrase::New => return self.answer_new(listed).await,
+            Phrase::Unasked | Phrase::Declined | Phrase::Held(_) => {
+                return Ok(Verified::Nothing);
+            }
         };
         let secret = Secret(phrase);
         let key = secret.derive(KEY_CONTEXT);
@@ -489,6 +526,21 @@ impl Ledger {
         Ok(Verified::Kept(
             self.keep_secret(secret, false, |_, _| Ok(())).await?,
         ))
+    }
+    /// The first host's answer to a user who said they are new.
+    async fn answer_new(&self, listed: &BTreeMap<LogId, u64>) -> anyhow::Result<Verified> {
+        if listed.values().any(|len| *len > 0) {
+            let mut write = self.db.write().await;
+            let mut table = write.open_table(SELF);
+            let mut me = table.get(()).expect("ledger identity").value().into_owned();
+            me.phrase = Phrase::Unasked;
+            table.insert((), SenValue::borrowed(&me));
+            drop(table);
+            write.commit();
+            return Ok(Verified::Taken);
+        }
+        let (secret, received) = self.make_secret().await?;
+        Ok(Verified::Made(secret, received))
     }
     /// Keeps `secret` once `fits` says it may, and seals with it what this
     /// device said before it held one. With `start_log` its log starts even
@@ -575,7 +627,7 @@ impl Ledger {
         }
         let received = match me.phrase {
             Phrase::Held(secret) => read_on(&mut write, &Secret(secret).derive(KEY_CONTEXT), log),
-            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) => Received {
+            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) | Phrase::New => Received {
                 needs_key: true,
                 ..Received::default()
             },
@@ -737,6 +789,34 @@ mod tests {
             ledger.pairing(),
             Pairing::Paired,
             "declining unpairs nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_said_before_any_host_answers_outlives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.redb");
+        let ledger = Ledger::open(RhoDb::open(&path)).await;
+        ledger.hold_new().await.unwrap();
+        drop(ledger);
+        let ledger = Ledger::open(RhoDb::open(&path)).await;
+        assert_eq!(ledger.pairing(), Pairing::New);
+        // The first host lists nothing: the phrase is made, and kept.
+        let Verified::Made(secret, _) = ledger.verify_unverified(&BTreeMap::new()).await.unwrap()
+        else {
+            panic!("made on an empty answer")
+        };
+        assert!(ledger.secret() == Some(secret));
+        assert!(
+            matches!(
+                ledger.verify_unverified(&BTreeMap::new()).await.unwrap(),
+                Verified::Nothing
+            ),
+            "made once"
+        );
+        assert!(
+            ledger.hold_new().await.is_err(),
+            "a paired device is not new"
         );
     }
 

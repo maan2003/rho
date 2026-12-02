@@ -10,7 +10,7 @@ use rho_agent_hosts::{Dialer, HostStream};
 use rho_rpc::protocol::{read_frame, write_frame, write_open};
 use tokio::sync::broadcast;
 
-use crate::ledger::{Channel, Item, Ledger, Pairing, Received, Verified};
+use crate::ledger::{Channel, Item, Ledger, NEW_REFUSED, Pairing, Received, Verified};
 use crate::protocol::{ClientFrame, DeviceId, LogId, Open, ServerFrame};
 use crate::secret::Secret;
 
@@ -29,6 +29,13 @@ pub enum LedgerEvent {
     /// The first host's ledger answered, and the phrase typed before it
     /// did opens none of it. The device is back to not having answered.
     PhraseRefused(Secret),
+    /// The first host's ledger answered holding nothing, and the user had
+    /// said they are new before it did: this phrase is made for them.
+    Made(Secret),
+    /// The first host's ledger answered holding what the user's other
+    /// devices wrote, and the user had said they are new before it did:
+    /// the device is back to not having answered.
+    NewRefused,
 }
 pub struct LedgerStreams {
     ledger: Ledger,
@@ -109,26 +116,33 @@ impl LedgerStreams {
                     .events
                     .unbounded_send(LedgerEvent::PhraseRefused(secret));
             }
+            Verified::Made(secret, received) => {
+                self.report(received, None);
+                let _ = self.events.unbounded_send(LedgerEvent::Made(secret));
+                let _ = self.changed.send(());
+            }
+            Verified::Taken => {
+                let _ = self.events.unbounded_send(LedgerEvent::NewRefused);
+            }
         }
         Ok(())
     }
     /// Makes a phrase for a new user, and sends what this device said
-    /// sealed with it. Only once a host's ledger has answered and holds
-    /// nothing: before, a user whose other devices hold a phrase could
-    /// start a second ledger none of them reads.
-    pub async fn make_secret(&self) -> anyhow::Result<Secret> {
-        anyhow::ensure!(
-            self.answered.load(Ordering::SeqCst),
-            "no host has answered yet · type new again once one does"
-        );
-        anyhow::ensure!(
-            !self.listed.load(Ordering::SeqCst),
-            "your other devices hold a phrase already: type it"
-        );
+    /// sealed with it. Only while no host's ledger holds anything: a user
+    /// whose other devices hold a phrase would start a second ledger none
+    /// of them reads. Said before any host's ledger answered, it is held
+    /// (`None`), and the phrase is made when the first one answers
+    /// holding nothing ([`LedgerEvent::Made`]).
+    pub async fn make_secret(&self) -> anyhow::Result<Option<Secret>> {
+        anyhow::ensure!(!self.listed.load(Ordering::SeqCst), NEW_REFUSED);
+        if !self.answered.load(Ordering::SeqCst) && self.ledger.lengths().is_empty() {
+            self.ledger.hold_new().await?;
+            return Ok(None);
+        }
         let (secret, received) = self.ledger.make_secret().await?;
         self.report(received, None);
         let _ = self.changed.send(());
-        Ok(secret)
+        Ok(Some(secret))
     }
     /// Pairs again, with the phrase the user's other devices hold, a device
     /// that has read nothing of theirs ([`Ledger::pair_again`]).

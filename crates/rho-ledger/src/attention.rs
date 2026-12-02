@@ -186,8 +186,9 @@ impl Attention {
         self.streams.ledger().reads_others()
     }
 
-    /// A phrase for a user who has none yet.
-    pub fn make_secret(&self) -> anyhow::Result<Secret> {
+    /// A phrase for a user who has none yet, or `None` while no host's
+    /// ledger has answered: it is made when the first one does.
+    pub fn make_secret(&self) -> anyhow::Result<Option<Secret>> {
         futures::executor::block_on(self.streams.make_secret())
     }
 
@@ -276,7 +277,11 @@ impl Attention {
             LedgerEvent::NeedsKey => (BTreeSet::new(), Vec::new()),
             LedgerEvent::Paired => (BTreeSet::new(), vec![PAIRED.to_owned()]),
             // The window asks for the phrase again.
-            LedgerEvent::PhraseRefused(_) => (BTreeSet::new(), Vec::new()),
+            LedgerEvent::PhraseRefused(_) | LedgerEvent::NewRefused => {
+                (BTreeSet::new(), Vec::new())
+            }
+            // The window shows the phrase to write down.
+            LedgerEvent::Made(_) => (BTreeSet::new(), Vec::new()),
         }
     }
 

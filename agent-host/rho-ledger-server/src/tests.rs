@@ -225,23 +225,18 @@ async fn an_empty_first_host_makes_no_phrase() {
 #[tokio::test]
 async fn a_device_paired_later_brings_what_it_said_before() {
     let (server, _dir) = host().await;
-    let first = device(None).await;
-    // Before a host's ledger answers, nothing says the user has no phrase.
-    assert_eq!(
-        first.streams.make_secret().await.unwrap_err().to_string(),
-        "no host has answered yet · type new again once one does"
-    );
+    let mut first = device(None).await;
+    // Before a host's ledger answers, `new` is held: nothing is made, or
+    // sealed, until one answers holding nothing.
+    assert!(first.streams.make_secret().await.unwrap().is_none());
+    assert_eq!(first.streams.ledger().pairing(), Pairing::New);
+    assert!(first.streams.ledger().secret().is_none());
+    assert!(first.streams.ledger().lengths().is_empty());
     let a = connect(&server, &first);
-    let secret = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(secret) = first.streams.make_secret().await {
-                break secret;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("made once the host answered");
+    let LedgerEvent::Made(secret) = next(&mut first).await else {
+        panic!("the first answer makes the phrase")
+    };
+    assert!(first.streams.ledger().secret() == Some(secret));
     assert_eq!(first.streams.ledger().pairing(), Pairing::Paired);
     // It has said nothing yet, and the host holds its log all the same.
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -255,6 +250,21 @@ async fn a_device_paired_later_brings_what_it_said_before() {
         .streams
         .append(Channel::Facts, vec![b"from the first".to_vec()])
         .await;
+
+    // A device that said `new` before this host answered is asked for the
+    // phrase instead: a second one would split the user's devices.
+    let mut eager = device(None).await;
+    assert!(eager.streams.make_secret().await.unwrap().is_none());
+    let e = connect(&server, &eager);
+    assert_eq!(next(&mut eager).await, LedgerEvent::NewRefused);
+    assert_eq!(eager.streams.ledger().pairing(), Pairing::Unasked);
+    assert!(eager.streams.ledger().secret().is_none());
+    assert_eq!(
+        server.lengths().len(),
+        1,
+        "the host holds the first device's log only"
+    );
+    e.abort();
 
     let mut later = device(None).await;
     later.streams.ledger().decline().await;

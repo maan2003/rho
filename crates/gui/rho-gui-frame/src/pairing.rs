@@ -32,6 +32,12 @@ pub(crate) const UNPAIRED: &str = "verdicts stay on this device until it is pair
 
 const UNVERIFIED: &str = "secret phrase kept · it is checked when the first host answers";
 
+/// What the echo line says when `new` waits for a host's ledger.
+const NEW_HELD: &str = "new secret phrase · it is made when the first host answers";
+
+/// The question over a phrase just made, for the user to write down.
+const WRITE_IT_DOWN: &str = "write down your secret phrase · it pairs your other devices · enter:";
+
 pub(crate) fn commands(frame: Frame) -> Vec<Command> {
     let paired = frame.attention().peek().secret().is_some();
     vec![
@@ -78,6 +84,24 @@ pub(crate) fn refused(frame: Frame, secret: Secret) {
     );
 }
 
+/// `new`, said before the hosts answered, made a phrase once the first
+/// host's ledger answered holding nothing: it is shown to write down.
+pub(crate) fn made(frame: Frame, secret: Secret) {
+    reread(frame);
+    show(frame, secret, WRITE_IT_DOWN);
+}
+
+/// `new`, said before the hosts answered, met a host holding what the
+/// user's other devices wrote: their phrase is asked for.
+pub(crate) fn new_refused(frame: Frame) {
+    reread(frame);
+    ask(
+        frame,
+        String::new(),
+        Some(rho_ledger::NEW_REFUSED.to_owned()),
+    );
+}
+
 /// What a new user types for a phrase of their own. Never enter alone: a
 /// stray enter must not start a second ledger beside the one the user's
 /// other devices hold.
@@ -85,7 +109,8 @@ const NEW: &str = "new";
 
 /// The phrase another device made, word by word with completion, or
 /// `new` for a new user, who is given one to write down once a host has
-/// answered and holds nothing. A phrase that is wrong asks again with
+/// answered and holds nothing (at once if one has, else when the first
+/// one does). A phrase that is wrong asks again with
 /// what was typed, and says what is wrong with it. Escape keeps the
 /// device to itself.
 fn ask(frame: Frame, typed: String, problem: Option<String>) {
@@ -155,12 +180,9 @@ fn answer(frame: Frame, line: String) {
     }
     if line.trim().eq_ignore_ascii_case(NEW) {
         match frame.attention().peek().make_secret() {
-            Ok(secret) => show(
-                frame,
-                secret,
-                "write down your secret phrase · it pairs your other devices · enter:",
-            ),
-            Err(problem) => ask(frame, line, Some(problem.to_string())),
+            Ok(Some(secret)) => show(frame, secret, WRITE_IT_DOWN),
+            Ok(None) => frame.echo(NEW_HELD),
+            Err(problem) => ask(frame, String::new(), Some(problem.to_string())),
         }
         reread(frame);
         return;
