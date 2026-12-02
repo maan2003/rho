@@ -99,8 +99,8 @@ fn shown(rows: DeskRows, reading: bool, quiet: Option<String>) -> (String, DeskR
     (count, rows)
 }
 
-/// One waiting row: its subject, quietly where it is (`from · ` the
-/// thread a tangent hangs in), and exception tag, its first label and
+/// One waiting row: its subject, quietly the thread it hangs in when it
+/// is a tangent's (`from · …`), and exception tag, its first label and
 /// its age, each a cell of the table's own column. A click on any of them
 /// opens the row's card, on its column as a deal does.
 #[component]
@@ -118,8 +118,8 @@ fn Row(row: DeskRow) -> Element {
     rsx! {
         div { class: "subject", onclick: open.clone(),
             span { class: "words", "{first_line(&row.subject)}" }
-            if !row.context.is_empty() {
-                span { class: "context", "from · {first_line(&row.context)}" }
+            if let Some(hangs_in) = &row.hangs_in {
+                span { class: "hangs-in", "from · {first_line(hangs_in)}" }
             }
             if let Some((words, tone)) = tag {
                 span { class: "tag {tone}", "{words}" }
@@ -192,7 +192,7 @@ const CSS: &str = r#"
 }
 .desk .subject { display: flex; color: var(--reading-text); }
 .desk .subject .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.desk .subject .context {
+.desk .subject .hangs-in {
   min-width: 0; max-width: 40%; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis;
   margin-left: 12px; color: var(--quiet);
 }
@@ -215,7 +215,7 @@ mod tests {
             skipped: 1,
             waiting: vec![DeskRow {
                 subject: "Flaky clock test".to_owned(),
-                context: String::new(),
+                hangs_in: None,
                 tag: None,
                 label: Some(":rho".to_owned()),
                 age: "2h".to_owned(),

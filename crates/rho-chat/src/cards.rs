@@ -342,7 +342,7 @@ pub(crate) fn thread_claim(
     // view, so every ping in it now is settled at once.
     claim.seen = Seen::Topic(mail.newest_version().expect("the thread has unread mail").0);
     claim.title = chat.name(thread).unwrap_or_default();
-    claim.context = chat.tangent_of(thread).unwrap_or_default();
+    claim.hangs_in = chat.tangent_of(thread);
     claim.spoke = user_wrote.map(|wrote| unix(wrote.at.0));
     Some(claim)
 }
@@ -369,7 +369,7 @@ fn reminder_claim(
     };
     let mut claim = Claim::new(address, curve, CardKind::Waits, "snoozed");
     claim.title = chat.name(thread).unwrap_or_default();
-    claim.context = chat.tangent_of(thread).unwrap_or_default();
+    claim.hangs_in = chat.tangent_of(thread);
     claim.spoke = user_wrote.map(|wrote| unix(wrote.at.0));
     Some(claim)
 }
@@ -1450,6 +1450,12 @@ mod tests {
             )],
             "one card for the account, the user's start of each thread its words"
         );
+        // Its hosts are where it is, never a thread it hangs in.
+        assert!(
+            outside_claims([(&lab.chat, "lab"), (&home.chat, "home")])
+                .iter()
+                .all(|claim| claim.hangs_in.is_none())
+        );
         // `lab` switched: its agents work again.
         lab.chat
             .set_work(vec![(a, ThreadWork::Working), (b, ThreadWork::Working)]);
@@ -1800,7 +1806,8 @@ mod tests {
         // Its card says the thread it hangs in, the agent's, beside its own.
         let hangs_in = w.chat.name(a).unwrap();
         assert!(!hangs_in.is_empty());
-        assert_eq!(hand.cards[0].context(), hangs_in);
+        assert_eq!(hand.cards[0].hangs_in(), Some(hangs_in.as_str()));
+        assert_eq!(hand.cards[0].context(), "", "where it hangs is no context");
         assert_ne!(hand.cards[0].title(), hangs_in);
         w.done(a);
         assert_eq!(w.deal().cards.len(), 1);
@@ -2023,7 +2030,7 @@ mod tests {
         });
         w.others.push(other.chat);
         assert_eq!(labels(&w)[0], ["rho@lab", "flaky"]);
-        assert_eq!(w.hand(), "a · waits · now\na › update · waits · now");
+        assert_eq!(w.hand(), "a · waits · now\nupdate · waits · now");
     }
 
     #[test]

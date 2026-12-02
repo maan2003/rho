@@ -56,6 +56,10 @@ pub struct Claim {
     /// What the card is called, and where it is: `context › title`.
     pub title: String,
     pub context: String,
+    /// The thread a tangent hangs in, by its subject: the Desk says it
+    /// quietly after the card's own (`from · Flaky clock test`). `None`
+    /// for anything that is no tangent.
+    pub hangs_in: Option<String>,
     /// The labels of the thread it is, as the window shows them without
     /// their colons (`rho`, `rho@lab`), the primary first: what a label
     /// focus admits and what the Desk says quietly beside it.
@@ -92,6 +96,7 @@ impl Claim {
             address,
             title: String::new(),
             context: String::new(),
+            hangs_in: None,
             labels: Vec::new(),
             curve,
             kind,
@@ -185,6 +190,12 @@ impl Card {
 
     pub fn context(&self) -> &str {
         &self.named.context
+    }
+
+    /// The thread it hangs in, when it is a tangent
+    /// ([`Claim::hangs_in`]).
+    pub fn hangs_in(&self) -> Option<&str> {
+        self.named.hangs_in.as_deref()
     }
 
     /// The labels of its thread, as the window shows them
