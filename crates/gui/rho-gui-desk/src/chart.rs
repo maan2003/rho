@@ -877,8 +877,8 @@ fn day_labels(midnights: &[DayMark]) -> Vec<Day> {
             let at = jiff::Timestamp::from_millisecond(mark.at_ms as i64).ok()?;
             let at = at.to_zoned(jiff::tz::TimeZone::UTC);
             let words = at.strftime(if month { "%b %-d" } else { "%a" }).to_string();
-            // Rho's font is near enough 0.6 em per letter at 12 px.
-            let width = words.chars().count() as f32 * 7.2;
+            // Rho's font is near enough 0.6 em per letter at 13 px.
+            let width = words.chars().count() as f32 * 7.8;
             let left = (WIDTH * mark.x - width / 2.0).clamp(0.0, WIDTH - width);
             (left >= after_previous).then(|| {
                 after_previous = left + width + 4.0;
@@ -896,14 +896,18 @@ fn day_labels(midnights: &[DayMark]) -> Vec<Day> {
 /// terminal colours, Claude in its own orange, and the accounts in a
 /// palette of their own.
 fn paint(color: SeriesColor) -> Color {
+    // Two accounts of one model are numbered one after the other
+    // (`fable/home`, `fable/work`), so each colour is far round the hue
+    // circle from the one before it: cyan, amber, violet, lime, blue,
+    // emerald.
     const AUTH: [[u8; 3]; 6] = [
         [0x22, 0xd3, 0xee],
-        [0x60, 0xa5, 0xfa],
-        [0xa7, 0x8b, 0xfa],
-        [0x34, 0xd3, 0x99],
         [0xfb, 0xbf, 0x24],
+        [0xa7, 0x8b, 0xfa],
         // Lime, not rose: an account's colour never reads as `failed`.
         [0xa3, 0xe6, 0x35],
+        [0x60, 0xa5, 0xfa],
+        [0x34, 0xd3, 0x99],
     ];
     // Rho OKSolar P3's `terminal.ansi.*`.
     let oklch = |l: f32, c: f32, h: f32| -> Color {
@@ -959,17 +963,22 @@ const CSS: &str = r#"
    the last of the words. */
 .chart .room { flex: 1 1 0; min-height: 0; position: relative; margin-top: var(--row); }
 .chart .room .row { position: absolute; top: 0; left: 0; width: 0; height: var(--row); }
+/* The grid ends where the words do, at the sheet's right edge, as the
+   lit row does. */
 .chart .picture {
-  height: 100%; min-height: 242px; display: flex; padding: 0 8px 4px; box-sizing: border-box;
-  font-size: 12px; line-height: 14px; color: var(--quiet);
+  height: 100%; min-height: 242px; display: flex; padding: 0 0 4px 8px; box-sizing: border-box;
+  font-size: 13px; line-height: 16px; color: var(--quiet);
 }
+/* Each value is centred on its rule: the first on the top one, half a
+   label above the drawing, the last on the foot, which is drawn a pixel
+   inside it, above the days (16 px and their 4 px gap) under it. */
 .chart .values {
-  flex: none; padding-right: 8px; margin-bottom: 18px;
+  flex: none; padding-right: 8px; margin: -8px 0 13px;
   display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end;
 }
 .chart .plot { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
 .chart .drawing { display: block; flex: 1 1 0; width: 100%; min-height: 0; }
-.chart .days { flex: none; position: relative; height: 14px; margin-top: 4px; }
+.chart .days { flex: none; position: relative; height: 16px; margin-top: 4px; }
 .chart .days span { position: absolute; top: 0; white-space: nowrap; }
 "#;
 
@@ -1138,6 +1147,28 @@ mod tests {
         let days = day_labels(&marks);
         assert_eq!(days.len(), 6);
         assert!(days.iter().all(|day| day.words.contains(' ')), "{days:?}");
+    }
+
+    /// Two accounts numbered one after the other, as two of one model
+    /// are, never share a family of hue: `fable/home` and `fable/work`
+    /// read apart, not as cyan beside blue.
+    #[test]
+    fn accounts_side_by_side_take_far_apart_hues() {
+        let hue = |index| {
+            let [_, _, hue, _] = paint(SeriesColor::Auth(index))
+                .convert::<Oklch>()
+                .components;
+            hue
+        };
+        for index in 0..5 {
+            let apart = (hue(index) - hue(index + 1)).rem_euclid(360.0);
+            let apart = apart.min(360.0 - apart);
+            assert!(
+                apart > 60.0,
+                "accounts {index} and {} are {apart}° apart",
+                index + 1
+            );
+        }
     }
 
     /// The first band is filled down to the foot of the picture; each
