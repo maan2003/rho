@@ -218,16 +218,16 @@ fn a_messages_field_lies_around_its_words() {
 }
 
 /// The focused message lies on a whisper of a field with its bar in the
-/// title's colour; the user's own on a whisper of teal with a brighter
-/// teal bar. No second bar is drawn beside it.
+/// title's colour, for both agent and user messages. No second bar is drawn
+/// beside it.
 #[test]
 fn a_focused_message_lies_on_a_wash_with_one_bar() {
     let doc = laid_out(reading_unmeasured);
     let doc = doc.inner();
     assert_eq!(field(&doc, "#agents"), oklch(0.251, 0.019, 150.0, 1.0));
     assert_eq!(left_bar(&doc, "#agents"), oklch(0.78, 0.012, 95.0, 1.0));
-    assert_eq!(field(&doc, "#mine"), oklch(0.253, 0.026, 172.0, 1.0));
-    assert_eq!(left_bar(&doc, "#mine"), oklch(0.82, 0.125, 185.0, 1.0));
+    assert_eq!(field(&doc, "#mine"), oklch(0.251, 0.019, 150.0, 1.0));
+    assert_eq!(left_bar(&doc, "#mine"), oklch(0.78, 0.012, 95.0, 1.0));
     for selector in ["#mine", "#agents"] {
         assert!(
             doc.get_node(node(&doc, selector))
@@ -288,7 +288,7 @@ fn an_empty_draft_keeps_a_faint_rail() {
     let doc = doc.inner();
     assert_eq!(left_bar(&doc, "#empty"), oklch(0.6, 0.085, 185.0, 0.38));
     assert_eq!(left_bar(&doc, "#empty-nor"), oklch(0.78, 0.012, 95.0, 1.0));
-    assert_eq!(left_bar(&doc, "#empty-ins"), oklch(0.82, 0.125, 185.0, 1.0));
+    assert_eq!(left_bar(&doc, "#empty-ins"), oklch(0.6, 0.085, 185.0, 1.0));
     assert_eq!(left_bar(&doc, "#written"), oklch(0.6, 0.085, 185.0, 1.0));
 }
 

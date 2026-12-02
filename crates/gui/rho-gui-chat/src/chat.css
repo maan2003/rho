@@ -52,7 +52,7 @@
    where they would without it; focused or not, it is the same box, and stepping with
    `j` and `k` only paints. */
 .message {
-  position: relative; max-width: 80ch; border-left: 2px solid transparent; border-radius: 3px;
+  position: relative; max-width: 80ch; border-left: 2px solid transparent;
   padding: 5px 12px 5px 10px; margin: -5px -12px calc(var(--row) - 5px) -12px;
   /* Over words in columns the field goes across them all (Blitz's
      background.rs). */
@@ -64,11 +64,10 @@
 .message .voice { color: var(--quiet); }
 /* The message the keys are on, stepped onto with `j` and `k` or into
    with `enter`, lies on a whisper of a field with its bar in the title's
-   colour; the user's own on a whisper of teal, its teal bar brighter.
-   While the draft is written in, its point is the one mark of where the
-   keys are, and the message shows none: the user's keeps its own bar. */
+   colour. While the draft is written in, its point is the one mark of
+   where the keys are, and the message shows none: the user's keeps its
+   own bar. */
 .message.focused { background: var(--focus-wash); border-left-color: var(--title); }
-.message.mine.focused { background: var(--focus-wash-mine); border-left-color: var(--keys-in-motion); }
 .chat-thread.typing .message.focused { background: transparent; border-left-color: transparent; }
 .chat-thread.typing .message.mine.focused { border-left-color: var(--marked-bar); }
 /* Two of an agent's messages one under the other are set a little
@@ -135,9 +134,10 @@
 }
 /* An empty draft keeps a faint rail, so it shows where the next words go
    with the keys elsewhere; where the keys are on it, the rail is the
-   point's colour: the title's in `NOR`, teal in `INS`. */
+   title's colour in `NOR` and the user's muted teal bar in `INS`, with
+   the caret in the title's colour in both modes. */
 .draft.empty { border-left-color: var(--draft-rail-empty); }
-.draft.here { caret-color: var(--keys-in-motion); border-left-color: var(--keys-in-motion); }
+.draft.here { caret-color: var(--title); border-left-color: var(--marked-bar); }
 /* A refused reply written again in place: its message's bar is the draft's. */
 .message .draft { margin: 0; border-left: none; padding-left: 0; }
 /* In `NOR`, the point on the draft is a block as on the letters below. */
