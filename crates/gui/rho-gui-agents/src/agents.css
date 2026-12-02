@@ -12,8 +12,9 @@
 /* The raw log: one monospace line per event, the cursor's marked as a
    list's current row is, an expanded payload whole under its line, in a
    box that scrolls once it would not fit the view with its line. The
-   words start at the heading's left edge, the cursor's mark in the gutter
-   before them; of an error's line, only its kind is red. */
+   words, a payload's too, start at the heading's left edge, the cursor's
+   mark in the gutter before them; of an error's line, only its kind is
+   red. */
 .agents-log .log-lines {
   margin-left: calc(var(--sheet-left) - 14px); margin-right: 24px; padding-bottom: 48px;
   font-family: Lilex, monospace;
@@ -24,7 +25,7 @@
 .agents-log .log-line .kind.error { color: var(--failed); }
 .agents-log .log-payload {
   white-space: pre-wrap; overflow-wrap: break-word; color: var(--reading-text);
-  margin: 0 0 var(--row) 2ch; padding-left: 14px; border-left: 2px solid var(--seam);
+  margin-bottom: var(--row);
   max-height: calc(100vh - var(--top-row) - 14px - 3 * var(--row)); overflow-y: auto;
 }
 .agents-log .log-filter { color: var(--quiet); margin-bottom: var(--row); }

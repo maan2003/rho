@@ -295,7 +295,9 @@ fn work(names: &Names, workset: WorksetId) -> Work {
 /// What the title row and the empty page say beside the lines.
 #[derive(Clone, Debug, PartialEq)]
 struct State {
-    /// What the work does, most pressing first: `working`, `failed`.
+    /// What the work does, most pressing first: `working`, `failed`; and
+    /// whether it stopped, which only `failed` and `lost` draw in red. A
+    /// model being retried is `retrying` in the calm tone, as `stuck` is.
     activity: Option<(String, bool)>,
     /// `lab away`, while the host is not online.
     away: Option<String>,
@@ -367,7 +369,10 @@ pub fn LogScreen(ScreenProps { address }: ScreenProps) -> Element {
             .map(|activity| {
                 (
                     activity.word().to_owned(),
-                    pressing(activity) < pressing(rho_agent_types::Activity::Working),
+                    matches!(
+                        activity,
+                        rho_agent_types::Activity::Failed | rho_agent_types::Activity::Lost
+                    ),
                 )
             });
         let map = model.map.read();
