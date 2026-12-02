@@ -18,6 +18,10 @@ pub struct Catalog<H> {
     pub hosts: Vec<Host<H>>,
     /// The host of the thread the user started this one from, if any.
     pub opened_from: Option<H>,
+    /// The workspace label of the thread the user started this one from,
+    /// as the window shows it (`tide@lab`): a `:` offers it first, a bare
+    /// `:` too, where nothing else is offered yet.
+    pub origin_workspace: Option<String>,
     /// Whether the value directives act here: in a new thread, and in a
     /// reply to a start the host refused; once an agent runs they are
     /// words (`Message.reply`).
@@ -118,8 +122,10 @@ pub struct Completion {
     /// What a candidate replaces: what is written of the name after the
     /// `:`, or of a directive's value.
     pub replace: Range<usize>,
-    /// Best first: one already written in full, then labels before
-    /// directives, then the shorter; a runtime or host in its host's
+    /// Best first: one already written in full, then the workspace of the
+    /// thread this one was opened from ([`Catalog::origin_workspace`]),
+    /// then labels before directives, then the shorter; a runtime or host
+    /// in its host's
     /// order. A label several hosts have is offered once for each,
     /// `rho@box`, `rho@lab`, and bare only when written bare in full.
     pub candidates: Vec<String>,
@@ -139,7 +145,9 @@ impl Completion {
 
 /// What the token the caret ends in `text` could become, where `pasted`
 /// was pasted: after `:` and the start of a name, at a place where a token
-/// acts ([`scan`]), the labels and directives that start with it; after
+/// acts ([`scan`]), the labels and directives that start with it, and
+/// after a bare `:` all of them while a workspace is offered first
+/// ([`Catalog::origin_workspace`]); after
 /// `:model ` or `:host ` and the start of a word, the runtimes of the host
 /// the words go to (of any host while they go to none) or the hosts. The
 /// caret must end the word it is in. `None` when there is nothing to
@@ -183,8 +191,13 @@ fn name_completion<H: Copy + Eq>(
     let written = &text[start..caret];
     // Uppercase is a host's alone, after `@`.
     let (name, _) = written.split_once('@').unwrap_or((written, ""));
-    // Under two letters it may be a face, `:p`, and `enter` must send it.
-    if name.len() < LabelName::MIN_LEN || !name.chars().all(label_letter) {
+    // Under two letters it may be a face, `:p`, and `enter` must send it;
+    // a bare `:` offers only where a workspace comes first.
+    let offers = match written.is_empty() {
+        true => catalog.origin_workspace.is_some(),
+        false => name.len() >= LabelName::MIN_LEN && name.chars().all(label_letter),
+    };
+    if !offers {
         return None;
     }
     let mut candidates: Vec<(bool, String)> = Vec::new();
@@ -193,6 +206,11 @@ fn name_completion<H: Copy + Eq>(
             candidates.push((false, shown));
         }
     };
+    // As the window showed it, even with the host that shares the label
+    // away and not offered here.
+    if let Some(workspace) = &catalog.origin_workspace {
+        offer(workspace.clone());
+    }
     for host in &catalog.hosts {
         for (label, _) in &host.labels {
             let shared = catalog
@@ -223,7 +241,10 @@ fn name_completion<H: Copy + Eq>(
         }
     }
     candidates.sort_by(|(a_directive, a), (b_directive, b)| {
-        let key = |directive: bool, shown: &String| (shown != written, directive, shown.len());
+        let key = |directive: bool, shown: &String| {
+            let first = catalog.origin_workspace.as_ref() == Some(shown);
+            (shown != written, !first, directive, shown.len())
+        };
         key(*a_directive, a)
             .cmp(&key(*b_directive, b))
             .then_with(|| a.cmp(b))
@@ -355,6 +376,7 @@ pub(crate) mod tests {
                 },
             ],
             opened_from: None,
+            origin_workspace: None,
             directives: true,
         }
     }
@@ -501,6 +523,37 @@ pub(crate) mod tests {
         assert_eq!(offered(":r", &catalog), None, "one letter may be a face");
         assert_eq!(offered(":ro", &catalog).unwrap(), ["roboman"]);
         assert_eq!(offered(":re", &catalog), None);
+    }
+
+    /// Opened from a thread working in `:rho@lab`, a bare `:` offers it
+    /// first and everything else after it, and so does any `:` it starts
+    /// with, though `box` sorts before `lab`; written in full, a bare
+    /// `:rho` still comes first, and one letter is still a face.
+    #[test]
+    fn the_workspace_opened_from_is_offered_first() {
+        let mut catalog = catalog();
+        catalog.origin_workspace = Some("rho@lab".into());
+        let bare = offered(":", &catalog).unwrap();
+        assert_eq!(bare[0], "rho@lab");
+        assert!(bare.contains(&"tide".to_owned()) && bare.contains(&"model".to_owned()));
+        assert_eq!(
+            completion(":", 1, &[], &catalog).unwrap().ghost(":"),
+            Some("rho@lab")
+        );
+        assert_eq!(offered("fix it :", &catalog).unwrap()[0], "rho@lab");
+        assert_eq!(offered("fix it:", &catalog), None, "not a token's place");
+        assert_eq!(offered(":rh", &catalog).unwrap(), ["rho@lab", "rho@box"]);
+        assert_eq!(
+            offered(":rho", &catalog).unwrap(),
+            ["rho", "rho@lab", "rho@box"]
+        );
+        assert_eq!(offered(":ti", &catalog).unwrap(), ["tide"]);
+        assert_eq!(offered(":r", &catalog), None, "one letter may be a face");
+        // Shown with its host while another host that has it is away,
+        // so absent here: still offered first, as shown.
+        catalog.origin_workspace = Some("tide@moon".into());
+        assert_eq!(offered(":ti", &catalog).unwrap(), ["tide@moon", "tide"]);
+        assert_eq!(offered(":", &catalog).unwrap()[0], "tide@moon");
     }
 
     /// `:p` and `:d` are faces and `:tada:` an emoji: none acts, and none

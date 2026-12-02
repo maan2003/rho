@@ -140,7 +140,6 @@ type ImageBytes = HashMap<ImageKey, std::sync::Arc<[u8]>>;
 struct UnsentRow {
     at: UnixMs,
     draft: DraftRow,
-    carried: String,
     origin: Option<(EndpointId, MessageId)>,
     under: Option<(EndpointId, MessageId)>,
     /// The host it was sent to, while it waits for a thread.
@@ -159,7 +158,6 @@ impl UnsentRow {
         Self {
             at: unsent.at,
             draft: DraftRow::of(&unsent.draft),
-            carried: unsent.carried.clone(),
             origin: unsent.origin.map(thread),
             under: unsent.under.map(thread),
             sending: match unsent.state {
@@ -179,7 +177,6 @@ impl UnsentRow {
         Unsent {
             at: self.at,
             draft: self.draft.draft(bytes),
-            carried: self.carried,
             origin: self.origin.map(thread),
             under: self.under.map(thread),
             // A start refused before its words stayed its opening was
@@ -425,7 +422,6 @@ mod legacy {
                 text,
                 ..Draft::default()
             },
-            carried: String::new(),
             origin,
             under: None,
             state,
@@ -1741,7 +1737,6 @@ mod tests {
                 .iter()
                 .map(|(id, unsent)| {
                     assert_eq!(unsent.under, None);
-                    assert_eq!(unsent.carried, "");
                     let kept = (10..=16).contains(&id.0).then_some(id.0);
                     (
                         kept,
@@ -1946,17 +1941,21 @@ mod tests {
         cache.write_local_draft(other, Draft::default());
         let sent = Unsent {
             state: UnsentState::Sending(H2),
-            ..Unsent::new(":tide ".into(), Some(thread(1)), Some(thread(2)))
+            draft: Draft {
+                text: ":tide fix it".into(),
+                ..Draft::default()
+            },
+            ..Unsent::new(Some(thread(1)), Some(thread(2)))
         };
         cache.write_unsent(UnsentId(3), Some(sent.clone()));
-        cache.write_unsent(UnsentId(4), Some(Unsent::new(String::new(), None, None)));
+        cache.write_unsent(UnsentId(4), Some(Unsent::new(None, None)));
         cache.write_unsent(UnsentId(4), None);
         // Refused, it says why through a restart, its words apart from
         // what was written after them.
         let refused = Unsent {
             state: UnsentState::Refused("no label tide".into()),
             reply: draft("and then", Vec::new()),
-            ..Unsent::new(":tide ".into(), None, None)
+            ..Unsent::new(None, None)
         };
         cache.write_unsent(UnsentId(5), Some(refused.clone()));
         cache.flush();
@@ -2047,11 +2046,11 @@ mod tests {
         let mut unsent = Unsent {
             state: UnsentState::Sending(H2),
             reply: pictured("and", vec![image(7)]),
-            ..Unsent::new(String::new(), None, None)
+            ..Unsent::new(None, None)
         };
         unsent.draft.images = vec![image(5)];
         cache.write_unsent(UnsentId(1), Some(unsent.clone()));
-        let mut gone = Unsent::new(String::new(), None, None);
+        let mut gone = Unsent::new(None, None);
         gone.draft.images = vec![image(6)];
         cache.write_unsent(UnsentId(2), Some(gone));
         cache.write_unsent(UnsentId(2), None);

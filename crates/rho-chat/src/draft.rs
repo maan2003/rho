@@ -168,11 +168,9 @@ pub struct Unsent {
     /// When it was opened, which orders it among the places.
     pub at: UnixMs,
     pub draft: Draft,
-    /// The labels it was opened with as visible text, `:rho `, which do
-    /// not make it any less empty ([`Self::is_empty`]).
-    pub carried: String,
     /// The thread it was opened from: where a start goes when nothing in
-    /// its words names a host.
+    /// its words names a host, and whose workspace its `:` offers first.
+    /// It writes nothing into the Draft.
     pub origin: Option<ThreadId>,
     /// The message a forked tangent hangs under; none for a fresh thread.
     pub under: Option<ThreadId>,
@@ -213,17 +211,15 @@ impl UnsentState {
 }
 
 impl Unsent {
-    /// A thread opened now, its draft holding `carried`.
-    pub fn new(carried: String, origin: Option<ThreadId>, under: Option<ThreadId>) -> Self {
+    /// A thread opened now, its draft blank.
+    pub fn new(origin: Option<ThreadId>, under: Option<ThreadId>) -> Self {
         let at = UnixMs::now();
         Self {
             at,
             draft: Draft {
-                text: carried.clone(),
                 changed: at,
                 ..Draft::default()
             },
-            carried,
             origin,
             under,
             state: UnsentState::Writing,
@@ -240,18 +236,10 @@ impl Unsent {
         }
     }
 
-    /// Whether the user wrote nothing in it: no words, or only the labels
-    /// it was opened with, and no image. Such a thread goes when it is
-    /// closed.
+    /// Whether the user wrote nothing in it: no words and no image. Such
+    /// a thread goes when it is closed.
     pub fn is_empty(&self) -> bool {
-        self.says_nothing(&self.draft)
-    }
-
-    /// Whether `words`, as its opening, say nothing: no words, or only
-    /// the labels it was opened with, and no image.
-    pub fn says_nothing(&self, words: &Draft) -> bool {
-        let text = words.text.trim();
-        words.images.is_empty() && (text.is_empty() || text == self.carried.trim())
+        self.draft.text.trim().is_empty() && self.draft.images.is_empty()
     }
 }
 
@@ -259,9 +247,6 @@ impl Unsent {
 mod tests {
     use super::*;
 
-    /// An unsent thread holding only what it was opened with, give or
-    /// take spaces around it, is empty; a word more, or the carried label
-    /// changed, is not.
     /// The words a refused start brings back come first, what was
     /// written after them on the next line, every pasted range still on
     /// what was pasted.
@@ -307,29 +292,17 @@ mod tests {
         }
     }
 
+    /// An unsent thread is opened blank, and is empty while only spaces
+    /// are written in it; a word or an image alone is something.
     #[test]
-    fn an_unsent_thread_holding_only_its_carried_labels_is_empty() {
-        let mut unsent = Unsent::new(":rho ".into(), None, None);
-        assert_eq!(unsent.draft.text, ":rho ");
-        for (text, empty) in [
-            ("", true),
-            ("   ", true),
-            (":rho", true),
-            ("  :rho  \n", true),
-            (":rho fix it", false),
-            (":rhoo", false),
-            (":tide", false),
-            ("fix it", false),
-        ] {
+    fn an_unsent_thread_opens_blank_and_is_empty_until_written() {
+        let mut unsent = Unsent::new(None, None);
+        assert_eq!(unsent.draft, Draft::default());
+        for (text, empty) in [("", true), ("  \n", true), (":", false), ("x", false)] {
             unsent.draft.text = text.into();
             assert_eq!(unsent.is_empty(), empty, "{text:?}");
         }
-        let mut blank = Unsent::new(String::new(), None, None);
-        assert!(blank.is_empty());
-        blank.draft.text = "x".into();
-        assert!(!blank.is_empty());
-        // An image pasted alone is something written.
-        let mut pictured = Unsent::new(":rho ".into(), None, None);
+        let mut pictured = Unsent::new(None, None);
         pictured.draft.images.push(image("image/png", &[1]));
         assert!(!pictured.is_empty());
     }

@@ -1973,8 +1973,8 @@ mod tests {
     fn a_started_thread_is_said_once_when_the_log_holds_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
-        let id = mailbox.new_unsent(Unsent::new(":rho ".into(), Some(THREAD), None));
-        assert!(mailbox.unsent(id).unwrap().is_empty(), "only its labels");
+        let id = mailbox.new_unsent(Unsent::new(Some(THREAD), None));
+        assert!(mailbox.unsent(id).unwrap().is_empty(), "opened blank");
         mailbox.set_unsent_draft(id, draft(":rho fix the tide"));
         assert!(!mailbox.unsent(id).unwrap().is_empty());
         let delivery = mailbox.start_thread(
@@ -2051,7 +2051,7 @@ mod tests {
             host: ENDPOINT,
             message: MessageId(ChatSeq(4)),
         };
-        let id = mailbox.new_unsent(Unsent::new(":rho ".into(), Some(THREAD), Some(under)));
+        let id = mailbox.new_unsent(Unsent::new(Some(THREAD), Some(under)));
         assert!(
             mailbox
                 .start_thread(id, ENDPOINT, Vec::new(), Directives::default(), "x".into())
@@ -2091,7 +2091,7 @@ mod tests {
     fn words_written_after_a_start_follow_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
-        let started = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let started = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(started, draft(":rho fix the tide"));
         mailbox
             .start_thread(
@@ -2118,7 +2118,7 @@ mod tests {
         assert!(mailbox.unsent(started).is_none());
         assert_eq!(mailbox.draft(thread), &draft("and the clock"));
 
-        let refused_start = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let refused_start = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(refused_start, draft(":tide check"));
         mailbox.start_thread(
             refused_start,
@@ -2149,9 +2149,9 @@ mod tests {
     fn a_queued_start_is_discarded_but_one_on_its_way_is_not() {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
-        let first = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let first = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(first, draft("first"));
-        let second = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let second = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(second, draft("second"));
         for id in [first, second] {
             mailbox.start_thread(id, ENDPOINT, Vec::new(), Directives::default(), "go".into());
@@ -2188,7 +2188,7 @@ mod tests {
         mailbox
             .reply(THREAD, Vec::new(), "no".into(), None, Written::Draft)
             .expect("sent at once");
-        let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let id = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(id, draft(":tide check"));
         assert!(
             mailbox
@@ -2298,7 +2298,7 @@ mod tests {
         mailbox
             .reply(THREAD, Vec::new(), "first".into(), None, Written::Draft)
             .expect("sent at once");
-        let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let id = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(id, draft("audit retries"));
         mailbox.start_thread(
             id,
@@ -2336,7 +2336,7 @@ mod tests {
 
         // On its way, it is the host's already: nothing changes.
         let _ = mailbox.delivered(ENDPOINT, refused("thread is closed"));
-        let sent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let sent = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(sent, draft("go"));
         mailbox
             .start_thread(
@@ -2532,7 +2532,7 @@ mod tests {
             assert_eq!(mailbox.draft(THREAD), &Draft::default());
             mailbox.delivered(ENDPOINT, refused("image too large"));
 
-            let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+            let id = mailbox.new_unsent(Unsent::new(None, None));
             let alone = Draft {
                 images: vec![image(3)],
                 ..Draft::default()
@@ -2593,9 +2593,9 @@ mod tests {
             mailbox.reply(THREAD, Vec::new(), "kept".into(), None, Written::Draft);
             mailbox.set_draft(THREAD, pasted.clone());
             mailbox.set_local_draft(note, draft("mine alone"));
-            let writing = mailbox.new_unsent(Unsent::new(":rho ".into(), Some(THREAD), None));
+            let writing = mailbox.new_unsent(Unsent::new(Some(THREAD), None));
             mailbox.set_unsent_draft(writing, draft(":rho half"));
-            let sending = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+            let sending = mailbox.new_unsent(Unsent::new(None, None));
             mailbox.start_thread(
                 sending,
                 ENDPOINT,
@@ -2603,7 +2603,7 @@ mod tests {
                 Directives::default(),
                 "go".into(),
             );
-            let empty = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+            let empty = mailbox.new_unsent(Unsent::new(None, None));
             assert!(mailbox.discard_unsent(empty));
             mailbox.cache.flush();
             (writing, sending)
@@ -2675,7 +2675,7 @@ mod tests {
             let changed = mailbox.draft(THREAD).changed;
             assert!(changed > first, "other words, a later stamp");
             mailbox.set_local_draft(note, handed("mine"));
-            let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+            let id = mailbox.new_unsent(Unsent::new(None, None));
             mailbox.set_unsent_draft(id, handed("a start"));
             mailbox.cache.flush();
             let local = mailbox.local_draft(note).changed;

@@ -1,7 +1,7 @@
 //! How words a thread's Draft holds go out (`chat.flow Start a thread`):
 //! what the hosts offer the tokens in them ([`catalog`]), what a send
 //! does with them ([`plan`]), and the commands that open a thread to
-//! write: `new thread` (`ctrl-alt-m`, `i` on the Desk), `new local
+//! write: `new thread` (`space n`, `alt-n`, `i` on the Desk), `new local
 //! thread`, and `fork thread`.
 //!
 //! A `🔒` local thread has no catalog: its tokens never complete, route
@@ -83,7 +83,8 @@ pub(crate) enum Where {
 /// reads as a start does so words that would choose another host are
 /// seen to (and refused, [`plan`]); the thread's own for a reply or a
 /// tangent. The value directives act in a fresh thread and in a retry.
-/// A reply only tags: of its host's labels it knows the plain tags alone,
+/// A fresh thread's `:` offers first the workspace of the thread it was
+/// opened from ([`opened_from`]). A reply only tags: of its host's labels it knows the plain tags alone,
 /// so a workspace or swarm label in it is a word and never a second
 /// workspace or swarm on the thread. A `🔒` thread has none.
 pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey, at: Where) -> Option<Catalog<EndpointId>> {
@@ -92,6 +93,7 @@ pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey, at: Where) -> Option<Ca
         (ThreadKey::Remote(thread), Sending::Retry(_)) => Catalog {
             hosts: attached(mailbox),
             opened_from: Some(thread.host),
+            origin_workspace: None,
             directives: true,
         },
         (ThreadKey::Remote(thread), _) => {
@@ -103,6 +105,7 @@ pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey, at: Where) -> Option<Ca
             Catalog {
                 hosts,
                 opened_from: Some(thread.host),
+                origin_workspace: None,
                 directives: false,
             }
         }
@@ -112,11 +115,15 @@ pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey, at: Where) -> Option<Ca
                 Some(under) => Catalog {
                     hosts: host(mailbox, under.host).into_iter().collect(),
                     opened_from: Some(under.host),
+                    origin_workspace: None,
                     directives: false,
                 },
                 None => Catalog {
                     hosts: attached(mailbox),
                     opened_from: unsent.origin.map(|origin| origin.host),
+                    origin_workspace: unsent
+                        .origin
+                        .and_then(|origin| workspace_of(mailbox, origin)),
                     directives: true,
                 },
             }
@@ -188,8 +195,7 @@ pub(crate) enum Plan {
 
 /// What sending `draft`, written in `key` `at` its Draft or in place,
 /// does (`held`: the user was told of its unknown tokens on this very
-/// text). An unsent thread holding only what it was opened with starts
-/// nothing. Once its words are sent, its Draft is what follows them and
+/// text). Once its words are sent, its Draft is what follows them and
 /// waits to be its thread's; a host's thread whose start failed takes no
 /// reply until its opening words, written again, start it.
 pub(crate) fn plan_of(
@@ -214,12 +220,6 @@ pub(crate) fn plan_of(
                     return Some(Plan::Refuse(NOT_STARTED.to_owned()));
                 }
                 _ => {}
-            }
-            if unsent.says_nothing(draft) {
-                return Some(Plan::Refuse(format!(
-                    "nothing written beside {}",
-                    unsent.carried.trim()
-                )));
             }
         }
         ThreadKey::Remote(thread)
@@ -305,11 +305,10 @@ pub(crate) fn plan(
     }
 }
 
-/// `new thread` (`ctrl-alt-m`): an unsent thread opens, carrying the
-/// repository and directory labels of the thread in view, as the window
-/// shows them (`:tide@lab` while another host has a `:tide`), so it
-/// starts where that one works; from a `🔒` thread it carries nothing, and
-/// nothing of that thread goes with it.
+/// `new thread` (`space n`, `alt-n`): an unsent thread opens with a
+/// blank Draft, remembering the thread in view it was opened from
+/// ([`opened_from`]); from a `🔒` thread it remembers nothing, and nothing
+/// of that thread goes with it.
 pub(crate) fn new_thread(frame: Frame, mut mailbox: Signal<Mailbox>) {
     let here = frame.here().and_then(|here| ThreadKey::from_address(&here));
     let unsent = {
@@ -320,34 +319,34 @@ pub(crate) fn new_thread(frame: Frame, mut mailbox: Signal<Mailbox>) {
     frame.open(id.address());
 }
 
-/// The unsent thread `new thread` opens from the thread `here`.
+/// The unsent thread `new thread` opens from the thread `here`: blank,
+/// its origin the host's thread it was opened from, which is where it
+/// starts when its words name no host and whose workspace label its `:`
+/// offers first ([`catalog`]).
 pub(crate) fn opened_from(mailbox: &Mailbox, here: Option<ThreadKey>) -> Unsent {
-    match here {
-        Some(ThreadKey::Remote(thread)) => {
-            let carried = mailbox.chat(thread.host).map_or_else(String::new, |chat| {
-                let labels: Vec<_> = chat
-                    .labels_of(chat.thread_of(thread.message))
-                    .iter()
-                    .filter_map(|name| {
-                        let binding = chat.binding(name)?.clone();
-                        Some((mailbox.label_shown(thread.host, name), binding))
-                    })
-                    .collect();
-                rho_tokens::carried_labels(&labels)
-            });
-            Unsent::new(carried, Some(thread), None)
-        }
-        // From an unsent thread, what its own thread carries: a fork's
-        // swarms stay with the fork.
-        Some(ThreadKey::Unsent(id)) => opened_from(
-            mailbox,
-            mailbox
-                .unsent(id)
-                .and_then(|unsent| unsent.origin)
-                .map(ThreadKey::Remote),
-        ),
-        Some(ThreadKey::Local(_)) | None => Unsent::new(String::new(), None, None),
-    }
+    let origin = match here {
+        Some(ThreadKey::Remote(thread)) => Some(thread),
+        // From an unsent thread, the thread it was opened from.
+        Some(ThreadKey::Unsent(id)) => mailbox.unsent(id).and_then(|unsent| unsent.origin),
+        Some(ThreadKey::Local(_)) | None => None,
+    };
+    Unsent::new(origin, None)
+}
+
+/// The label of the workspace `thread` works in, a repository's or a
+/// directory's, as the window shows it (`tide@lab` while another host has
+/// a `tide`); none for a swarm's thread or one with only plain tags.
+fn workspace_of(mailbox: &Mailbox, thread: ThreadId) -> Option<String> {
+    let chat = mailbox.chat(thread.host)?;
+    chat.labels_of(chat.thread_of(thread.message))
+        .iter()
+        .find(|name| {
+            matches!(
+                chat.binding(name),
+                Some(LabelBinding::Repo(_) | LabelBinding::Dir(_))
+            )
+        })
+        .map(|name| mailbox.label_shown(thread.host, name))
 }
 
 /// `new local thread` (`new note`): a fresh `🔒` thread, which is nothing
@@ -368,7 +367,7 @@ pub(crate) fn fork_remote(
 ) {
     let id = mailbox
         .write()
-        .new_unsent(Unsent::new(String::new(), Some(thread), Some(under)));
+        .new_unsent(Unsent::new(Some(thread), Some(under)));
     frame.open(id.address());
 }
 
@@ -395,7 +394,7 @@ pub(crate) fn fork_local(frame: Frame, thread: LocalThreadId, from: Option<Entry
 pub(crate) fn commands(mailbox: Signal<Mailbox>) -> Vec<rho_gui_frame::Command> {
     use rho_gui_frame::Command;
     vec![
-        Command::new(&NEW_THREAD, move |frame, _, _| new_thread(frame, mailbox)).keys("ctrl-alt-m"),
+        Command::new(&NEW_THREAD, move |frame, _, _| new_thread(frame, mailbox)).keys("space n"),
         Command::new(&NEW_LOCAL_THREAD, |frame, _, _| new_local_thread(frame)),
     ]
 }

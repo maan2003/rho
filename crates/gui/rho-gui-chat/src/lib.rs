@@ -405,12 +405,7 @@ impl System for Chat {
                 TextTarget::Draft(address) => {
                     let thread = match ThreadKey::from_address(address)? {
                         ThreadKey::Remote(thread) => named(&mailbox, &names, &aliases, thread)?,
-                        ThreadKey::Unsent(unsent) => match mailbox.unsent(unsent)? {
-                            unsent if unsent.carried.trim().is_empty() => unsent_title(unsent),
-                            unsent => {
-                                format!("{} · {}", unsent_title(unsent), unsent.carried.trim())
-                            }
-                        },
+                        ThreadKey::Unsent(unsent) => unsent_title(mailbox.unsent(unsent)?),
                         ThreadKey::Local(thread) => {
                             let attention = frame.attention();
                             local::title(
@@ -657,7 +652,7 @@ fn find(mailbox: &Mailbox, marks: &Marks, locals: &local::Locals, rows: &mut Row
         .map(|(id, unsent)| Found {
             address: id.address(),
             title: unsent_title(unsent),
-            description: unsent.carried.trim().to_owned(),
+            description: String::new(),
             thread: Some(FoundThread {
                 // Sent, it waits for its host to have it.
                 status: Some(unsent.state.word().to_owned()),
@@ -1373,65 +1368,53 @@ mod tests {
         (dir, mailbox)
     }
 
-    /// `new thread` from a host's thread carries where that thread works,
-    /// its repository's and directory's labels, and never a swarm or a
-    /// plain tag; from a `🔒` thread it carries nothing at all, not even
-    /// the thread it came from.
+    /// `new thread` opens blank from anywhere, remembering the host's
+    /// thread it was opened from (a reply's root's too) and nothing from a
+    /// `🔒` thread, not even the thread it came from.
     #[test]
-    fn a_new_thread_carries_where_work_ran_and_nothing_from_a_local_thread() {
-        let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
+    fn a_new_thread_opens_blank_from_anywhere() {
         let (_dir, mailbox) = mailbox(vec![
             labelled(1, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
-            labelled(2, "docs", LabelBinding::Dir("~/docs".into())),
-            labelled(3, "roboman", LabelBinding::Swarm(agent)),
-            labelled(4, "flaky", LabelBinding::Tag),
-            posted(5, None, From::User, "clock drift"),
-            tagged(6, 5, &["tide", "docs", "roboman", "flaky"]),
-            posted(7, Some(5), From::User, "deep in it"),
+            posted(2, None, From::User, "clock drift"),
+            tagged(3, 2, &["tide"]),
+            posted(4, Some(2), From::User, "deep in it"),
         ]);
-        let thread = ThreadId {
-            host: HOST,
-            message: id(5),
-        };
-        let reply = ThreadId {
-            host: HOST,
-            message: id(7),
-        };
-        for from in [thread, reply] {
+        for message in [2, 4] {
+            let from = ThreadId {
+                host: HOST,
+                message: id(message),
+            };
             let unsent = start::opened_from(&mailbox, Some(ThreadKey::Remote(from)));
-            assert_eq!(unsent.carried, ":tide :docs ");
-            assert_eq!(unsent.draft.text, unsent.carried);
-            assert_eq!(unsent.origin, Some(from));
-            assert!(unsent.is_empty(), "only what it was opened with");
+            assert_eq!(unsent.draft, Draft::default(), "nothing carried");
+            assert_eq!((unsent.origin, unsent.under), (Some(from), None));
+            assert!(unsent.is_empty());
         }
         let sealed = LocalThreadId(uuid::Uuid::from_u128(9));
         let unsent = start::opened_from(&mailbox, Some(ThreadKey::Local(sealed)));
         assert_eq!(
-            (
-                unsent.carried.as_str(),
-                unsent.draft.text.as_str(),
-                unsent.origin,
-                unsent.under
-            ),
-            ("", "", None, None)
+            (unsent.draft.text.as_str(), unsent.origin, unsent.under),
+            ("", None, None)
         );
     }
 
-    /// A workspace label another attached host has too is carried as the
-    /// window shows it, `:tide@lab`, so the new thread works where this
-    /// one did and not on whichever host has a `tide`.
+    /// From a thread working in `:tide`, while another attached host has
+    /// a `tide` too, the new thread's bare `:` offers `tide@lab` first, as
+    /// the window shows it, and the Draft holds only the `:`; picked, it
+    /// starts on lab. From a thread with only a swarm or a plain tag, or
+    /// from a `🔒` thread, a bare `:` offers nothing.
     #[test]
-    fn a_new_thread_carries_a_shared_label_with_its_host() {
+    fn a_new_thread_offers_the_workspace_it_was_opened_from_first() {
+        let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
         let (_dir, mut mailbox) = mailbox(vec![
             labelled(1, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
-            posted(2, None, From::User, "clock drift"),
-            tagged(3, 2, &["tide"]),
+            labelled(2, "roboman", LabelBinding::Swarm(agent)),
+            labelled(3, "flaky", LabelBinding::Tag),
+            labelled(4, "alpha", LabelBinding::Dir("~/alpha".into())),
+            posted(5, None, From::User, "clock drift"),
+            tagged(6, 5, &["flaky", "tide"]),
+            posted(7, None, From::User, "swarm work"),
+            tagged(8, 7, &["roboman", "flaky"]),
         ]);
-        let thread = ThreadKey::Remote(ThreadId {
-            host: HOST,
-            message: id(2),
-        });
-        assert_eq!(start::opened_from(&mailbox, Some(thread)).carried, ":tide ");
         const BOX: EndpointId = EndpointId([9; 32]);
         mailbox.streams(HostId(1), "gpu-box", None, &Link::detached());
         mailbox.heard(MailEvent::Hello {
@@ -1449,16 +1432,35 @@ mod tests {
                 LabelBinding::Repo("github.com/other/tide".into()),
             )],
         });
-        let unsent = start::opened_from(&mailbox, Some(thread));
-        assert_eq!(unsent.carried, ":tide@lab ");
-        // What it carries acts, and on lab.
-        let id = mailbox.new_unsent(unsent);
-        let catalog = start::catalog(&mailbox, ThreadKey::Unsent(id), Where::Draft).unwrap();
+        let mut open = |from: Option<ThreadKey>| {
+            let unsent = start::opened_from(&mailbox, from);
+            let id = mailbox.new_unsent(unsent);
+            start::catalog(&mailbox, ThreadKey::Unsent(id), Where::Draft).unwrap()
+        };
+        let remote = |message| {
+            Some(ThreadKey::Remote(ThreadId {
+                host: HOST,
+                message: id(message),
+            }))
+        };
+        let catalog = open(remote(5));
+        let offered = rho_tokens::completion(":", 1, &[], &catalog).unwrap();
+        assert_eq!(offered.candidates[0], "tide@lab");
+        assert_eq!(offered.ghost(":"), Some("tide@lab"));
+        // `alpha` sorts first, but the workspace comes first.
+        let words = rho_tokens::completion("fix :", 5, &[], &catalog).unwrap();
+        assert_eq!(words.candidates[0], "tide@lab");
         let opening = rho_tokens::opening(":tide@lab fix it", &[], &catalog);
         assert_eq!(
             rho_tokens::resolve_host(&opening, &catalog).map(|resolved| resolved.host),
             Ok(HOST)
         );
+        let sealed = Some(ThreadKey::Local(LocalThreadId(uuid::Uuid::from_u128(9))));
+        for from in [remote(7), sealed, None] {
+            let catalog = open(from);
+            assert_eq!(catalog.origin_workspace, None, "{from:?}");
+            assert_eq!(rho_tokens::completion(":", 1, &[], &catalog), None);
+        }
     }
 
     /// `tag thread` keeps a host's thread to one workspace: a second label
@@ -1504,22 +1506,18 @@ mod tests {
     /// call it what it is.
     #[test]
     fn an_unsent_thread_is_called_by_its_words_not_its_tokens() {
-        let title = |carried: &str, text: &str| {
-            let mut unsent = Unsent::new(carried.into(), None, None);
+        let title = |text: &str| {
+            let mut unsent = Unsent::new(None, None);
             unsent.draft.text = text.into();
             unsent_title(&unsent)
         };
-        assert_eq!(title(":tide ", ":tide "), "new thread");
-        assert_eq!(title(":tide ", ":tide :rho "), "new thread");
-        assert_eq!(title("", ":rho :repo git@x:o/t.git "), "new thread");
-        assert_eq!(
-            title(":tide ", ":tide :rho fix the clock\nmore"),
-            "fix the clock"
-        );
-        assert_eq!(title("", ":rho :p"), ":p");
-        assert_eq!(title("", "why :rho fails"), "why :rho fails");
+        assert_eq!(title(":tide "), "new thread");
+        assert_eq!(title(":tide :rho "), "new thread");
+        assert_eq!(title(":rho :repo git@x:o/t.git "), "new thread");
+        assert_eq!(title(":tide :rho fix the clock\nmore"), "fix the clock");
+        assert_eq!(title(":rho :p"), ":p");
+        assert_eq!(title("why :rho fails"), "why :rho fails");
         let tangent = Unsent::new(
-            String::new(),
             None,
             Some(ThreadId {
                 host: HOST,
@@ -1621,7 +1619,7 @@ mod tests {
             labelled(1, "rho", LabelBinding::Dir("~/src/rho".into())),
             posted(2, None, From::User, "clock drift"),
         ]);
-        let unsent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let unsent = mailbox.new_unsent(Unsent::new(None, None));
         let key = ThreadKey::Unsent(unsent);
         let catalog = start::catalog(&mailbox, key, Where::Draft).unwrap();
         let sending = Sending::of(&mailbox, key, Where::Draft).unwrap();
@@ -1856,7 +1854,7 @@ mod tests {
         };
         let (mut after, mut other): Editors = dom.in_scope(ScopeId::APP, consume_context);
         let (_dir, mut held) = mailbox(Vec::new());
-        let sent = held.new_unsent(Unsent::new(String::new(), None, None));
+        let sent = held.new_unsent(Unsent::new(None, None));
         held.set_unsent_draft(
             sent,
             Draft {
@@ -1867,7 +1865,7 @@ mod tests {
         let _delivery = held
             .start_thread(sent, HOST, Vec::new(), Default::default(), "go".into())
             .expect("sent at once");
-        let unsent = held.new_unsent(Unsent::new(String::new(), None, None));
+        let unsent = held.new_unsent(Unsent::new(None, None));
         dom.in_scope(ScopeId::APP, || {
             let mailbox = Signal::new_in_scope(held, ScopeId::ROOT);
             let writing = thread::Writing::default();
@@ -2135,10 +2133,11 @@ mod tests {
         );
     }
 
-    /// `ctrl-alt-m` then `enter` starts nothing with only the labels it
-    /// carried: no paid agent on a bare `:rho`. Words beside them start.
+    /// A new thread from a `:rho` thread holds nothing of it; the label
+    /// written with words starts on the thread's host, and once sent, the
+    /// Draft is the thread's next words.
     #[test]
-    fn a_new_thread_holding_only_its_carried_labels_starts_nothing() {
+    fn a_new_thread_starts_with_what_is_written_in_it() {
         let (_dir, mut mailbox) = mailbox(vec![
             labelled(1, "rho", LabelBinding::Dir("~/src/rho".into())),
             posted(2, None, From::User, "clock drift"),
@@ -2150,12 +2149,7 @@ mod tests {
         });
         let unsent = mailbox.new_unsent(start::opened_from(&mailbox, Some(from)));
         let key = ThreadKey::Unsent(unsent);
-        let draft = thread::draft_of(&mailbox, key);
-        assert_eq!(draft.text, ":rho ");
-        assert_eq!(
-            start::plan_of(&mailbox, key, Where::Draft, &draft, false),
-            Some(Plan::Refuse("nothing written beside :rho".into()))
-        );
+        assert_eq!(thread::draft_of(&mailbox, key), Draft::default());
         let written = Draft {
             text: ":rho fix it".into(),
             pasted: Vec::new(),
@@ -2193,10 +2187,11 @@ mod tests {
         ));
     }
 
-    /// `ctrl-alt-m` from an unsent fork carries what the fork's thread
-    /// would, its workspace, and never the swarm the fork carried.
+    /// `new thread` from an unsent fork is opened from the fork's thread:
+    /// blank, no tangent, and its `:` offers that thread's workspace, never
+    /// the swarm the fork goes with.
     #[test]
-    fn a_new_thread_from_an_unsent_fork_carries_no_swarm() {
+    fn a_new_thread_from_an_unsent_fork_offers_no_swarm() {
         let agent = rho_agent_types::AgentId::from_counter(1, &AgentIdDomain(0)).unwrap();
         let (_dir, mut mailbox) = mailbox(vec![
             labelled(1, "tide", LabelBinding::Repo("github.com/acme/tide".into())),
@@ -2210,7 +2205,6 @@ mod tests {
             message: id(3),
         };
         let fork = mailbox.new_unsent(Unsent::new(
-            ":roboman :tide ".into(),
             Some(thread),
             Some(ThreadId {
                 host: HOST,
@@ -2218,8 +2212,11 @@ mod tests {
             }),
         ));
         let unsent = start::opened_from(&mailbox, Some(ThreadKey::Unsent(fork)));
-        assert_eq!(unsent.carried, ":tide ");
+        assert_eq!(unsent.draft, Draft::default());
         assert_eq!((unsent.origin, unsent.under), (Some(thread), None));
+        let id = mailbox.new_unsent(unsent);
+        let catalog = start::catalog(&mailbox, ThreadKey::Unsent(id), Where::Draft).unwrap();
+        assert_eq!(catalog.origin_workspace.as_deref(), Some("tide"));
     }
 
     /// A start refuses at once what can never go, and holds only on what
@@ -2235,7 +2232,7 @@ mod tests {
             labelled(3, "roboman", LabelBinding::Swarm(agent)),
             labelled(4, "urgent", LabelBinding::Tag),
         ]);
-        let unsent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let unsent = mailbox.new_unsent(Unsent::new(None, None));
         let key = ThreadKey::Unsent(unsent);
         let catalog = start::catalog(&mailbox, key, Where::Draft).unwrap();
         let plan = |text: &str, held: bool| start::plan(Sending::Start, text, &[], &catalog, held);
@@ -2285,7 +2282,7 @@ mod tests {
     #[test]
     fn a_sent_unsent_thread_is_queued_among_the_places() {
         let (_dir, mut mailbox) = mailbox(Vec::new());
-        let writing = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let writing = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(
             writing,
             Draft {
@@ -2295,7 +2292,7 @@ mod tests {
                 ..Draft::default()
             },
         );
-        let refused = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let refused = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(
             refused,
             Draft {
@@ -2305,7 +2302,7 @@ mod tests {
         );
         mailbox.start_thread(refused, HOST, Vec::new(), Default::default(), "go".into());
         let _ = mailbox.delivered(HOST, Ok(Err("no label tide".to_owned())));
-        let sent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let sent = mailbox.new_unsent(Unsent::new(None, None));
         mailbox.set_unsent_draft(
             sent,
             Draft {
@@ -2516,7 +2513,7 @@ mod tests {
             fresh: false,
             runtimes: RuntimeCatalogue::host(),
         });
-        let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let id = mailbox.new_unsent(Unsent::new(None, None));
         let key = ThreadKey::Unsent(id);
         let opening = Draft {
             text: "audit the retries".into(),

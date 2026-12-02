@@ -2078,7 +2078,7 @@ pub static SWITCH_CLAUDE_ACCOUNT: Spelling = Spelling {
     argument: Some("account"),
 };
 
-/// Spelled here so `ctrl-alt-m` finds it; the system that keeps threads
+/// Spelled here so `alt-n` finds it; the system that keeps threads
 /// lists it.
 pub static NEW_THREAD: Spelling = Spelling {
     name: "new thread",

@@ -195,15 +195,16 @@ alive
 recorded
 
 record flow-commands-and-start \
-    "Places jumps to the long thread; Commands: 'kill' finds stop agent, 'ship-it' finds allow main pushes; ctrl-alt-m shows amber workspace conflict on :tide :rho and plain :p, then sends a clean :tide start and receives the agent's live reply"
+    "Places jumps to the long thread; Commands: 'kill' finds stop agent, 'ship-it' finds allow main pushes; alt-n opens a blank new thread whose ':' offers tide@lab first, tab takes it, :rho shows the amber workspace conflict beside plain :p, then a clean :tide@lab start goes and the agent's live reply arrives"
 keys 'key:space' 'key:f' 'wait:400' 'text:flaky clock test' 'wait:500' 'key:enter' 'wait:900' \
     'text::' 'wait:300' 'text:kill' 'wait:900'
 shot commands-kill-aliases "Commands for 'kill' in the long thread: stop agent and cancel agent request answer the alias"
 keys 'key:ctrl+u' 'text:ship-it' 'wait:900'
 shot commands-ship-it "Commands for 'ship-it' in the long thread: allow main pushes"
-keys 'key:escape' 'key:escape' 'wait:300' 'key:ctrl+alt+m' 'wait:600' \
-    'text::rho :p ' 'wait:600'
-shot start-tokens-conflict "New unsent thread from :tide: :tide is teal, second workspace :rho highlights amber, emoticon :p stays plain"
+keys 'key:escape' 'key:escape' 'wait:300' 'key:alt+n' 'wait:600' 'text::' 'wait:500'
+shot start-offers-workspace "New thread from the :tide thread opens with a blank Draft; ':' offers tide@lab first, as a ghost"
+keys 'key:tab' 'wait:300' 'text: :rho :p ' 'wait:600'
+shot start-tokens-conflict "New unsent thread from :tide: :tide@lab taken from the completion is teal, second workspace :rho highlights amber, emoticon :p stays plain"
 keys 'key:backspace' 'key:backspace' 'key:backspace' 'key:backspace' 'key:backspace' \
     'key:backspace' 'key:backspace' 'key:backspace' 'wait:200' \
     'text:Port the ManualClock fix to tide-sim and run the soak again.' 'wait:500' \

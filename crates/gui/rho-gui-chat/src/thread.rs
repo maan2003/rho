@@ -1172,9 +1172,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 return keyed;
             }
             // `tab` takes what the `:token` at the caret completes to, as
-            // `enter` does, while it completes to more.
-            if key.key() == Key::Named(NamedKey::Tab) && !ctrl && !alt && editor.accept_ghost() {
-                return Keyed::Handled;
+            // `enter` does, while it completes to more. On an empty Draft
+            // of a thread opened from one with a workspace, it starts a
+            // `:`, which offers that workspace first.
+            if key.key() == Key::Named(NamedKey::Tab) && !ctrl && !alt {
+                if editor.accept_ghost() {
+                    return Keyed::Handled;
+                }
+                if editor.text().is_empty()
+                    && start::catalog(&mailbox.peek(), which, start::Where::Draft)
+                        .is_some_and(|catalog| catalog.origin_workspace.is_some())
+                {
+                    editor.insert(0, ":");
+                    return Keyed::Handled;
+                }
             }
             // Typed on straight after `i`, before the draft has the
             // keyboard.

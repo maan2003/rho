@@ -24,9 +24,7 @@ mod scan;
 use std::ops::Range;
 
 pub use catalog::{Catalog, Class, Completion, Host, classify, completion};
-pub use opening::{
-    Conflict, LabelRef, Opening, Resolved, Unresolved, Why, carried_labels, opening, resolve_host,
-};
+pub use opening::{Conflict, LabelRef, Opening, Resolved, Unresolved, Why, opening, resolve_host};
 pub use scan::scan;
 
 /// A `:token` that acts, where it is in the words.

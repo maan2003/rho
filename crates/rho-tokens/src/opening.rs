@@ -213,23 +213,6 @@ fn choose<H: Copy + Eq>(
     }
 }
 
-/// What `ctrl-alt-m` writes into the new thread from a remote one whose
-/// labels are `labels`, each as the window shows it (`tide`, or
-/// `tide@lab` while another host has a `tide` too) with what its host
-/// binds: the labels that bind a repository or a directory, `:rho
-/// :tide@lab `, so a new thread works where this one did. Never a swarm's,
-/// which would pull the swarm in, nor a plain tag, which says what this
-/// thread is about and not where work runs (`flow Start a thread`: "repo
-/// labels only"). From a local thread the window carries nothing and does
-/// not call this.
-pub fn carried_labels(labels: &[(String, LabelBinding)]) -> String {
-    labels
-        .iter()
-        .filter(|(_, binding)| matches!(binding, LabelBinding::Repo(_) | LabelBinding::Dir(_)))
-        .map(|(shown, _)| format!(":{shown} "))
-        .collect()
-}
-
 /// The opening `tokens` make, and the class of each that a highlight
 /// shows: one reading for both, so what highlights is what acts.
 pub(crate) fn read<H: Copy + Eq>(
@@ -463,8 +446,6 @@ impl<H: Copy + Eq> Host<H> {
 
 #[cfg(test)]
 mod tests {
-    use rho_agent_types::{AgentId, AgentIdDomain};
-
     use super::*;
     use crate::catalog::tests::{BOX, LAB, MOON, catalog, name};
 
@@ -594,6 +575,7 @@ mod tests {
         let none = Catalog::<u8> {
             hosts: Vec::new(),
             opened_from: None,
+            origin_workspace: None,
             directives: true,
         };
         assert_eq!(resolved("words", &none), Err(Unresolved::NoHost));
@@ -703,24 +685,5 @@ mod tests {
             .unknown
             .is_empty()
         );
-    }
-
-    #[test]
-    fn a_new_thread_carries_only_where_work_ran() {
-        let labels = [
-            (
-                "roboman".to_owned(),
-                LabelBinding::Swarm(AgentId::from_counter(7, &AgentIdDomain(3)).unwrap()),
-            ),
-            (
-                "rho@lab".to_owned(),
-                LabelBinding::Repo("git@x:org/rho.git".into()),
-            ),
-            ("flaky".to_owned(), LabelBinding::Tag),
-            ("scratch".to_owned(), LabelBinding::Dir("/tmp/s".into())),
-        ];
-        // A label another host has too is carried as shown, with its host.
-        assert_eq!(carried_labels(&labels), ":rho@lab :scratch ");
-        assert_eq!(carried_labels(&labels[..1]), "");
     }
 }

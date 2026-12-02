@@ -4,7 +4,8 @@
 //! On a place with a strip of attached panes (a thread with its
 //! terminals and desktops), `alt-h` and `alt-l` slide between its column
 //! and its panes in every mode, a live guest's `INS` too (`window.raw
-//! places share one dual-escape model`).
+//! places share one dual-escape model`). Beside them `alt-n` (`new
+//! thread`) works the same way everywhere, strip or not.
 //!
 //! In `NOR` the frame takes `space` (the silent prefix), `:`, `q`, `tab`,
 //! `ctrl-j` and `ctrl-shift-j`; after `space` it takes `f` (`Places`),
@@ -19,7 +20,7 @@
 //!
 //! In `INS` the keys are typed into the screen: the frame takes only
 //! `escape` (to `NOR`), the [`os`] gestures, `ctrl-shift-;` (`Commands`),
-//! `ctrl-alt-m` (`new thread`), and, while the user writes in an editor,
+//! `alt-n` (`new thread`), and, while the user writes in an editor,
 //! `ctrl-j`, `ctrl-shift-j` and `ctrl-shift-backspace` (close); those work
 //! in `NOR` too. A raw place's live input sends those last three to its
 //! guest, as rho-gui did. The rest goes to the screen, and a key it passes
@@ -156,7 +157,7 @@ pub(crate) enum Route {
     Desk,
     /// `escape` in `INS`.
     Normal,
-    /// `ctrl-alt-m`, anywhere: a blank new-thread draft.
+    /// `alt-n`, anywhere, a live guest's typing too: a blank new thread.
     NewThread,
     /// `alt-h` on a strip: one pane to the left, the column at the end.
     SlideLeft,
@@ -198,10 +199,12 @@ pub(crate) fn route(at: Where, key: &Key, modifiers: Modifiers) -> Route {
         Key::Character(c) if alt && !ctrl && strip && c.eq_ignore_ascii_case("l") => {
             return Route::SlideRight;
         }
+        Key::Character(c) if alt && !ctrl && c.eq_ignore_ascii_case("n") => {
+            return Route::NewThread;
+        }
         Key::Named(named) if *named == os::SPACE_J => return Route::Deal,
         Key::Named(named) if *named == os::SPACE_SHIFT_J => return Route::CloseAndDeal,
         Key::Character(c) if ctrl && shift && (c == ";" || c == ":") => return Route::Commands,
-        Key::Character(c) if ctrl && alt && c.eq_ignore_ascii_case("m") => return Route::NewThread,
         Key::Character(c) if ctrl && !alt && !live && c.eq_ignore_ascii_case("j") => {
             return if shift {
                 Route::CloseAndDeal
@@ -310,6 +313,54 @@ mod tests {
         assert_eq!(route(typing, &ch("l"), Modifiers::empty()), Route::Screen);
     }
 
+    /// `alt-n` opens a new thread from every mode, a live guest's typing,
+    /// a mock and a pending `space` too, with or without a strip; `n`
+    /// alone is the screen's, `ctrl-alt-n` is never the window's, and the
+    /// old `ctrl-alt-m` is a key like any other.
+    #[test]
+    fn alt_n_opens_a_new_thread_from_every_mode() {
+        for (mode, live, armed) in [
+            (Mode::Normal, false, false),
+            (Mode::Normal, false, true),
+            (Mode::Insert, false, false),
+            (Mode::Insert, true, false),
+            (Mode::Mock, false, false),
+        ] {
+            for strip in [false, true] {
+                let here = Where {
+                    mode,
+                    live,
+                    armed,
+                    strip,
+                };
+                assert_eq!(
+                    route(here, &ch("n"), Modifiers::ALT),
+                    Route::NewThread,
+                    "{here:?}"
+                );
+                assert_ne!(
+                    route(here, &ch("n"), Modifiers::ALT | Modifiers::CONTROL),
+                    Route::NewThread,
+                    "{here:?}"
+                );
+                assert_ne!(
+                    route(here, &ch("m"), Modifiers::ALT | Modifiers::CONTROL),
+                    Route::NewThread,
+                    "{here:?}"
+                );
+            }
+        }
+        assert_eq!(
+            route(at(Mode::Insert, true, false), &ch("n"), Modifiers::empty()),
+            Route::Screen
+        );
+        // `space n` is a chord, run as the command bound to it.
+        assert_eq!(
+            route(at(Mode::Normal, false, true), &ch("n"), Modifiers::empty()),
+            Route::Chord("n".into())
+        );
+    }
+
     #[test]
     fn typing_keeps_the_letters_the_window_binds_in_nor() {
         for c in [" ", ":", "q", "f", "j"] {
@@ -409,14 +460,6 @@ mod tests {
                 ctrl_shift
             ),
             Route::Close
-        );
-        assert_eq!(
-            route(
-                at(Mode::Insert, false, false),
-                &ch("m"),
-                Modifiers::CONTROL | Modifiers::ALT
-            ),
-            Route::NewThread
         );
         // The physical escape is the guest's, never the window's.
         assert_eq!(
