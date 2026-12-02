@@ -219,7 +219,6 @@ pub static SPELLINGS: &[&Spelling] = &[
     &thread::commands::WRITE_REPLY_AGAIN,
     &thread::commands::SEND_MESSAGE,
     &thread::commands::FORK_THREAD,
-    &thread::commands::CANCEL_EDIT,
     &thread::commands::DROP_IMAGES,
 ];
 
@@ -598,8 +597,8 @@ fn thread_commands(mailbox: Signal<Mailbox>, key: ThreadKey) -> Vec<Command> {
     if let ThreadKey::Unsent(id) = key {
         commands.push(
             Command::new(&DISCARD_THREAD, move |frame, _, _| {
-                let on_its_way = match mailbox.peek().unsent(id).map(|unsent| unsent.state) {
-                    Some(rho_chat::draft::UnsentState::Sending(host)) => Some(host),
+                let on_its_way = match mailbox.peek().unsent(id).map(|unsent| &unsent.state) {
+                    Some(rho_chat::draft::UnsentState::Sending(host)) => Some(*host),
                     _ => None,
                 };
                 let mut mailbox = mailbox;
@@ -661,14 +660,7 @@ fn find(mailbox: &Mailbox, marks: &Marks, locals: &local::Locals, rows: &mut Row
             description: unsent.carried.trim().to_owned(),
             thread: Some(FoundThread {
                 // Sent, it waits for its host to have it.
-                status: Some(
-                    match (unsent.state, &unsent.refused) {
-                        // Its host refused it: written again, it goes.
-                        (rho_chat::draft::UnsentState::Writing, Some(_)) => "failed",
-                        (state, _) => state.word(),
-                    }
-                    .to_owned(),
-                ),
+                status: Some(unsent.state.word().to_owned()),
                 work: None,
                 zone: Zone::Remote,
                 unsent: true,
@@ -1056,7 +1048,7 @@ mod tests {
     use rho_chat::names::LabelNames;
 
     use super::*;
-    use crate::start::{Plan, Sending};
+    use crate::start::{Plan, Sending, Where};
 
     fn id(n: u64) -> MessageId {
         MessageId(ChatSeq(n))
@@ -1461,7 +1453,7 @@ mod tests {
         assert_eq!(unsent.carried, ":tide@lab ");
         // What it carries acts, and on lab.
         let id = mailbox.new_unsent(unsent);
-        let catalog = start::catalog(&mailbox, ThreadKey::Unsent(id)).unwrap();
+        let catalog = start::catalog(&mailbox, ThreadKey::Unsent(id), Where::Draft).unwrap();
         let opening = rho_tokens::opening(":tide@lab fix it", &[], &catalog);
         assert_eq!(
             rho_tokens::resolve_host(&opening, &catalog).map(|resolved| resolved.host),
@@ -1550,16 +1542,13 @@ mod tests {
         };
         mailbox.set_local_draft(
             thread,
-            rho_chat::draft::LocalDraft {
-                draft: Draft {
-                    text: ":tide :repo github.com/acme/tide fix it".into(),
-                    ..Draft::default()
-                },
-                editing: None,
+            Draft {
+                text: ":tide :repo github.com/acme/tide fix it".into(),
+                ..Draft::default()
             },
         );
-        assert_eq!(start::catalog(&mailbox, sealed), None);
-        assert_eq!(Sending::of(&mailbox, sealed), None);
+        assert_eq!(start::catalog(&mailbox, sealed, Where::Draft), None);
+        assert_eq!(Sending::of(&mailbox, sealed, Where::Draft), None);
         assert_eq!(mailbox.unsents().count(), 0);
         let remote = ThreadId {
             host: HOST,
@@ -1567,7 +1556,7 @@ mod tests {
         };
         assert!(mailbox.local_in(remote).is_empty());
         assert_eq!(
-            mailbox.local_draft(thread).draft.text,
+            mailbox.local_draft(thread).text,
             ":tide :repo github.com/acme/tide fix it"
         );
         // What is kept of it as it closes is its own entry, nothing else.
@@ -1634,8 +1623,8 @@ mod tests {
         ]);
         let unsent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
         let key = ThreadKey::Unsent(unsent);
-        let catalog = start::catalog(&mailbox, key).unwrap();
-        let sending = Sending::of(&mailbox, key).unwrap();
+        let catalog = start::catalog(&mailbox, key, Where::Draft).unwrap();
+        let sending = Sending::of(&mailbox, key, Where::Draft).unwrap();
         assert_eq!(sending, Sending::Start);
         let text = ":rhoo fix it";
         assert_eq!(
@@ -1672,7 +1661,7 @@ mod tests {
             host: HOST,
             message: id(2),
         });
-        let catalog = start::catalog(&mailbox, reply).unwrap();
+        let catalog = start::catalog(&mailbox, reply, Where::Draft).unwrap();
         assert_eq!(
             start::plan(Sending::Reply, text, &[], &catalog, false),
             Plan::Reply { labels: Vec::new() }
@@ -1697,7 +1686,7 @@ mod tests {
             host: HOST,
             message: id(4),
         });
-        let catalog = start::catalog(&mailbox, reply).unwrap();
+        let catalog = start::catalog(&mailbox, reply, Where::Draft).unwrap();
         let text = ":rho :roboman :urgent look again";
         assert_eq!(
             start::plan(Sending::Reply, text, &[], &catalog, false),
@@ -1721,8 +1710,8 @@ mod tests {
             host: HOST,
             message: id(5),
         });
-        let sending = Sending::of(&mailbox, retry).unwrap();
-        let catalog = start::catalog(&mailbox, retry).unwrap();
+        let sending = Sending::of(&mailbox, retry, Where::Opening).unwrap();
+        let catalog = start::catalog(&mailbox, retry, Where::Opening).unwrap();
         assert_eq!(
             start::plan(sending, ":rho :urgent again", &[], &catalog, false),
             Plan::Retry {
@@ -1850,9 +1839,8 @@ mod tests {
 
     /// Words typed after a start is sent, which the editor has a frame
     /// before the mailbox does, are written back before the host's answer
-    /// is taken in: refused, the start's words come back ahead of them.
-    /// Written back again, a Draft being written again is not the mail's
-    /// to touch, though the editor has yet to show what came back.
+    /// is taken in: refused, the start's words stay its opening, apart,
+    /// and what followed them stays the Draft.
     #[test]
     fn words_typed_after_a_start_are_kept_through_its_answer() {
         type Editors = (rho_gui_editor::TextEditor, rho_gui_editor::TextEditor);
@@ -1909,14 +1897,14 @@ mod tests {
                 .delivered(HOST, Ok(Err("no label tide".to_owned())));
             assert_eq!(
                 drafted(sent),
-                Some(("go\nand then".to_owned(), String::new())),
-                "the start's words come back ahead of what followed"
+                Some(("go".to_owned(), "and then".to_owned())),
+                "the start's words stay apart from what followed"
             );
             writing.write_back(mailbox);
             assert_eq!(
-                drafted(sent).map(|(draft, _)| draft),
-                Some("go\nand then".to_owned()),
-                "what came back stays"
+                drafted(sent),
+                Some(("go".to_owned(), "and then".to_owned())),
+                "refused, it is its screen's to write back"
             );
         });
     }
@@ -2092,9 +2080,9 @@ mod tests {
             host: HOST,
             message: id(2),
         });
-        let sending = Sending::of(&mailbox, thread).unwrap();
+        let sending = Sending::of(&mailbox, thread, Where::Opening).unwrap();
         assert_eq!(sending, Sending::Retry(id(3)));
-        let catalog = start::catalog(&mailbox, thread).unwrap();
+        let catalog = start::catalog(&mailbox, thread, Where::Opening).unwrap();
         assert_eq!(
             start::plan(
                 sending,
@@ -2165,7 +2153,7 @@ mod tests {
         let draft = thread::draft_of(&mailbox, key);
         assert_eq!(draft.text, ":rho ");
         assert_eq!(
-            start::plan_of(&mailbox, key, &draft, false),
+            start::plan_of(&mailbox, key, Where::Draft, &draft, false),
             Some(Plan::Refuse("nothing written beside :rho".into()))
         );
         let written = Draft {
@@ -2176,7 +2164,7 @@ mod tests {
         };
         mailbox.set_unsent_draft(unsent, written.clone());
         assert_eq!(
-            start::plan_of(&mailbox, key, &written, false),
+            start::plan_of(&mailbox, key, Where::Draft, &written, false),
             Some(Plan::Start {
                 host: HOST,
                 labels: vec![label("rho")],
@@ -2200,7 +2188,7 @@ mod tests {
         mailbox.set_unsent_draft(unsent, after.clone());
         assert_eq!(thread::draft_of(&mailbox, key), after);
         assert!(matches!(
-            start::plan_of(&mailbox, key, &after, true),
+            start::plan_of(&mailbox, key, Where::Draft, &after, true),
             Some(Plan::Refuse(_))
         ));
     }
@@ -2249,7 +2237,7 @@ mod tests {
         ]);
         let unsent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
         let key = ThreadKey::Unsent(unsent);
-        let catalog = start::catalog(&mailbox, key).unwrap();
+        let catalog = start::catalog(&mailbox, key, Where::Draft).unwrap();
         let plan = |text: &str, held: bool| start::plan(Sending::Start, text, &[], &catalog, held);
         for (text, unknown) in [
             ("how should :host behave", ":host behave"),
@@ -2307,6 +2295,16 @@ mod tests {
                 ..Draft::default()
             },
         );
+        let refused = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        mailbox.set_unsent_draft(
+            refused,
+            Draft {
+                text: ":tide go".into(),
+                ..Draft::default()
+            },
+        );
+        mailbox.start_thread(refused, HOST, Vec::new(), Default::default(), "go".into());
+        let _ = mailbox.delivered(HOST, Ok(Err("no label tide".to_owned())));
         let sent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
         mailbox.set_unsent_draft(
             sent,
@@ -2318,10 +2316,6 @@ mod tests {
             },
         );
         mailbox.start_thread(sent, HOST, Vec::new(), Default::default(), "go".into());
-        let refused = mailbox.new_unsent(Unsent {
-            refused: Some("no label tide".into()),
-            ..Unsent::new(":tide go".into(), None, None)
-        });
         let Finds::Moved { listed, .. } = find(
             &mailbox,
             &Marks::default(),
@@ -2339,5 +2333,331 @@ mod tests {
         assert_eq!(status(writing).as_deref(), Some("unsent"));
         assert_eq!(status(sent).as_deref(), Some("queued"));
         assert_eq!(status(refused).as_deref(), Some("failed"));
+    }
+
+    /// A screen's in-place editor, as a thread's provides it.
+    fn rewriting() -> Element {
+        let editor = rho_gui_editor::use_editor(|| {
+            rho_gui_editor::Options::new(String::new(), rho_gui_editor::Height::Content)
+        });
+        use_context_provider(|| thread::in_place::Rewrite {
+            editing: Signal::new(None),
+            editor,
+        });
+        rsx! {}
+    }
+
+    /// The entries of a `🔒` thread, newest first, as its screen shows
+    /// them, and their words.
+    fn entries(marks: &Marks, thread: LocalThreadId) -> Vec<(Rc<view::Shown>, String)> {
+        let thread = rho_local::thread(marks, thread);
+        let shown = local::messages(marks, thread.as_ref(), None);
+        shown
+            .iter()
+            .map(|shown| (shown.clone(), shown.text.clone()))
+            .collect()
+    }
+
+    /// A `🔒` entry is written again in place, apart from the Draft:
+    /// `escape` leaves the entry and the Draft as they were to the byte,
+    /// even with other words in the Draft; saved, the entry's words are
+    /// replaced where it stands and the Draft is untouched; saved empty,
+    /// the entry is deleted, and `space u` brings back its exact words.
+    #[test]
+    fn a_local_entry_is_written_again_in_place_apart_from_the_draft() {
+        use thread::in_place::{Rewrite, Rewriting, Saved};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dom = {
+            let _entered = runtime.enter();
+            let mut dom = VirtualDom::new(rewriting);
+            dom.rebuild_in_place();
+            dom
+        };
+        let rewrite: Rewrite = dom.in_scope(ScopeId::APP, consume_context);
+        let (mut attention, _ledger) =
+            rho_ledger::attention::Attention::open(rho_db::RhoDb::in_memory());
+        let (_dir, mut mailbox) = mailbox(Vec::new());
+        let sealed = LocalThreadId(uuid::Uuid::from_u128(11));
+        let key = ThreadKey::Local(sealed);
+        let words = "pack the big bag\n  and the  charger ";
+        attention.say(rho_local::send(
+            &attention.marks,
+            sealed,
+            None,
+            "clinic".into(),
+        ));
+        attention.say(rho_local::send(
+            &attention.marks,
+            sealed,
+            None,
+            words.into(),
+        ));
+        let draft = Draft {
+            text: "half a thought, \n".into(),
+            pasted: vec![0..4],
+            images: Vec::new(),
+            ..Draft::default()
+        };
+        mailbox.set_local_draft(sealed, draft.clone());
+        let shown = entries(&attention.marks, sealed);
+        assert_eq!(shown.len(), 2);
+        let (newest, _) = shown
+            .iter()
+            .find(|(_, text)| text == words)
+            .unwrap()
+            .clone();
+        let (oldest, _) = shown
+            .iter()
+            .find(|(_, text)| text == "clinic")
+            .unwrap()
+            .clone();
+        let entry = local::entry(&newest).unwrap();
+        // The words of `entry` as the thread now shows them, if it does.
+        let words_of = |marks: &Marks| {
+            (entries(marks, sealed).into_iter())
+                .find(|(shown, _)| local::entry(shown) == Some(entry))
+                .map(|(_, text)| text)
+        };
+        assert_eq!(
+            Rewriting::of(&mailbox, key, &newest),
+            Some(Rewriting::Entry(entry))
+        );
+
+        // `enter`, words typed, then `escape`.
+        dom.in_scope(ScopeId::APP, || {
+            assert!(rewrite.begin(&mailbox, key, &newest));
+            assert_eq!(rewrite.editor.text(), words, "its words to write again");
+            let mut editor = rewrite.editor;
+            editor.set_text("pack nothing");
+            rewrite.end();
+            assert_eq!(rewrite.what(), None);
+        });
+        assert_eq!(
+            mailbox.local_draft(sealed),
+            &draft,
+            "the Draft is as it was"
+        );
+        assert_eq!(
+            words_of(&attention.marks).as_deref(),
+            Some(words),
+            "so is the entry"
+        );
+
+        // Saved: replaced where it stands, the Draft untouched.
+        let saved = |mailbox: &mut Mailbox, marks: &Marks, text: &str| {
+            let written = Draft {
+                text: text.into(),
+                ..Draft::default()
+            };
+            match thread::in_place::save(
+                mailbox,
+                marks,
+                key,
+                Rewriting::Entry(entry),
+                written,
+                false,
+                0,
+            ) {
+                Saved::Done(done) => done,
+                _ => panic!("a 🔒 entry always saves"),
+            }
+        };
+        let done = saved(&mut mailbox, &attention.marks, "pack the small bag");
+        assert_eq!(done.deleted, None);
+        attention.say(done.writes);
+        let now = entries(&attention.marks, sealed);
+        assert_eq!(now.len(), 2, "no entry more");
+        assert_eq!(
+            words_of(&attention.marks).as_deref(),
+            Some("pack the small bag")
+        );
+        assert!(
+            now.iter()
+                .any(|(shown, text)| shown.key == oldest.key && text == "clinic")
+        );
+        assert_eq!(mailbox.local_draft(sealed), &draft);
+
+        // Saved empty: deleted, and `space u` says its words again.
+        let done = saved(&mut mailbox, &attention.marks, "  \n");
+        assert_eq!(done.deleted, Some(entry));
+        let (taken, _) = attention.say(done.writes);
+        assert_eq!(words_of(&attention.marks), None, "deleted");
+        assert_eq!(entries(&attention.marks, sealed).len(), 1);
+        assert_eq!(mailbox.local_draft(sealed), &draft);
+        attention.say(
+            taken
+                .into_iter()
+                .map(rho_ledger::attention::Takeback::write)
+                .collect(),
+        );
+        assert_eq!(
+            words_of(&attention.marks).as_deref(),
+            Some("pack the small bag"),
+            "its exact words, back"
+        );
+    }
+
+    /// A queued start's opening, written again with another `:host`, goes
+    /// to that host alone, once, in place of what waited; its Draft, what
+    /// followed it, stays.
+    #[test]
+    fn a_queued_start_written_again_goes_to_the_host_it_now_names() {
+        use thread::in_place::{Rewriting, Saved};
+        let (_dir, mut mailbox) = mailbox(Vec::new());
+        const MOON: EndpointId = EndpointId([9; 32]);
+        mailbox.streams(HostId(1), "moon", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(1),
+            endpoint: MOON,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        let key = ThreadKey::Unsent(id);
+        let opening = Draft {
+            text: "audit the retries".into(),
+            ..Draft::default()
+        };
+        mailbox.set_unsent_draft(id, opening.clone());
+        let Some(Plan::Start { host, .. }) =
+            start::plan_of(&mailbox, key, Where::Draft, &opening, false)
+        else {
+            panic!("it starts");
+        };
+        assert_eq!(host, HOST, "the first attached host");
+        mailbox.start_thread(
+            id,
+            HOST,
+            Vec::new(),
+            Default::default(),
+            "audit the retries".into(),
+        );
+        // The host is away: the start waits for it.
+        let _ = mailbox.delivered(HOST, Err(anyhow::anyhow!("unreachable")));
+        let after = Draft {
+            text: "and log them".into(),
+            ..Draft::default()
+        };
+        mailbox.set_unsent_draft(id, after.clone());
+        let (_, opened, _) = thread::unsent_opened(mailbox.unsent(id).unwrap());
+        let shown = opened.iter().next().expect("its opening stands").clone();
+        assert_eq!(
+            Rewriting::of(&mailbox, key, &shown),
+            Some(Rewriting::Opening)
+        );
+        let written = Draft {
+            text: ":host moon audit the retries".into(),
+            ..Draft::default()
+        };
+        let saved = thread::in_place::save(
+            &mut mailbox,
+            &Marks::default(),
+            key,
+            Rewriting::Opening,
+            written,
+            false,
+            0,
+        );
+        let Saved::Done(done) = saved else {
+            panic!("it goes");
+        };
+        let delivery = done.delivery.expect("to moon at once");
+        assert_eq!(delivery.endpoint, MOON);
+        assert!(mailbox.redeliver(HOST).is_none(), "lab has nothing waiting");
+        assert!(
+            mailbox.redeliver(MOON).is_none(),
+            "moon has it once, on its way"
+        );
+        let unsent = mailbox.unsent(id).unwrap();
+        assert_eq!(unsent.state, rho_chat::draft::UnsentState::Sending(MOON));
+        assert_eq!(unsent.writing(), &after, "the Draft stays what followed");
+    }
+
+    /// A host's thread whose start failed takes no reply from its Draft:
+    /// its opening words, written again in place, start it again, with
+    /// their directives, on its own host, and leave the Draft as it was.
+    #[test]
+    fn a_failed_start_is_started_again_from_its_opening_written_again() {
+        use thread::in_place::{Rewriting, Saved};
+        let (_dir, mut mailbox) = mailbox(vec![
+            posted(2, None, From::User, ":model fable-high fix the clock"),
+            posted(3, Some(2), From::StartFailed, "no model fable-high"),
+        ]);
+        let thread = ThreadId {
+            host: HOST,
+            message: id(2),
+        };
+        let key = ThreadKey::Remote(thread);
+        let draft = Draft {
+            text: "also the docs".into(),
+            ..Draft::default()
+        };
+        mailbox.set_draft(thread, draft.clone());
+        assert_eq!(
+            start::plan_of(&mailbox, key, Where::Draft, &draft, false),
+            Some(Plan::Refuse(
+                "not started · enter on its opening words to write them again".into()
+            ))
+        );
+        let opened = mailbox.chat(HOST).unwrap().message(id(2)).unwrap().clone();
+        let shown = view::Shown {
+            key: "2".into(),
+            id: Some(thread),
+            voice: None,
+            from: From::User,
+            at: opened.at,
+            text: rho_agent_types::content_text(&opened.content),
+            version: 0,
+            rows: 1,
+            images: Vec::new(),
+            pasted: Vec::new(),
+            standing: view::Standing::Logged,
+            flash: None,
+            tangent: None,
+        };
+        assert_eq!(
+            Rewriting::of(&mailbox, key, &shown),
+            Some(Rewriting::Opening)
+        );
+        let written = Draft {
+            text: ":model sol-high fix the clock".into(),
+            ..Draft::default()
+        };
+        let saved = thread::in_place::save(
+            &mut mailbox,
+            &Marks::default(),
+            key,
+            Rewriting::Opening,
+            written,
+            false,
+            0,
+        );
+        assert!(matches!(saved, Saved::Done(done) if done.moved));
+        let sent: Vec<_> = (mailbox.local_in(thread).into_iter())
+            .map(|(_, outgoing)| {
+                let text = rho_agent_types::content_text(&outgoing.content);
+                (text, outgoing.delivery.clone())
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [(
+                ":model sol-high fix the clock".to_owned(),
+                rho_chat::outbox::Delivery::Retry {
+                    thread: id(2),
+                    failed_start: id(3),
+                    directives: rho_agent_types::Directives {
+                        model: Some(rho_agent_types::RuntimeLabel::parse("sol-high").unwrap()),
+                        ..Default::default()
+                    },
+                },
+            )]
+        );
+        assert_eq!(mailbox.draft(thread), &draft, "the Draft as it was");
+        assert_eq!(Rewriting::of(&mailbox, key, &shown), None, "retrying");
     }
 }

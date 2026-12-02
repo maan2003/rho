@@ -262,7 +262,9 @@ async fn run_starts(paths: &RuntimePaths, root: &Path) -> anyhow::Result<String>
         )),
         "{said}"
     );
-    assert!(said.ends_with("reply with a corrected :repo, :dir, :model or :host to retry"));
+    assert!(said.ends_with(
+        "enter on the opening words to correct :repo, :dir or :model and start again here"
+    ));
     // The retry's `:dir` and `:model` win over the start's, and its labels
     // join the thread's; a new agent reads the brief, then the retry.
     let retry_call = || RetryStart {

@@ -68,37 +68,47 @@ fn attached(mailbox: &Mailbox) -> Vec<Host<EndpointId>> {
         .collect()
 }
 
-/// What the tokens in `key`'s Draft are read against: every attached host
-/// for a fresh thread or a reply to a start the host refused, which reads
-/// as a start does so words that would choose another host are seen to
-/// (and refused, [`plan`]); the thread's own for a reply or a tangent. The
-/// value directives act in a fresh thread and in a retry. A reply only
-/// tags: of its host's labels it knows the plain tags alone, so a
-/// workspace or swarm label in it is a word and never a second workspace
-/// or swarm on the thread. A `🔒` thread has none.
-pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey) -> Option<Catalog<EndpointId>> {
-    match key {
-        ThreadKey::Local(_) => None,
-        ThreadKey::Remote(thread) if mailbox.failed_start(thread).is_some() => Some(Catalog {
+/// Where the words being sent are written: the thread's Draft, or in
+/// place, over a reply its host refused or over the thread's opening
+/// words, sent and queued or refused, or a start that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Where {
+    Draft,
+    Refused,
+    Opening,
+}
+
+/// What the tokens in words `sending` sends are read against: every
+/// attached host for a fresh thread or a start written again, which
+/// reads as a start does so words that would choose another host are
+/// seen to (and refused, [`plan`]); the thread's own for a reply or a
+/// tangent. The value directives act in a fresh thread and in a retry.
+/// A reply only tags: of its host's labels it knows the plain tags alone,
+/// so a workspace or swarm label in it is a word and never a second
+/// workspace or swarm on the thread. A `🔒` thread has none.
+pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey, at: Where) -> Option<Catalog<EndpointId>> {
+    let sending = Sending::of(mailbox, key, at)?;
+    Some(match (key, sending) {
+        (ThreadKey::Remote(thread), Sending::Retry(_)) => Catalog {
             hosts: attached(mailbox),
             opened_from: Some(thread.host),
             directives: true,
-        }),
-        ThreadKey::Remote(thread) => {
+        },
+        (ThreadKey::Remote(thread), _) => {
             let mut hosts: Vec<_> = host(mailbox, thread.host).into_iter().collect();
             for host in &mut hosts {
                 host.labels
                     .retain(|(_, binding)| *binding == LabelBinding::Tag);
             }
-            Some(Catalog {
+            Catalog {
                 hosts,
                 opened_from: Some(thread.host),
                 directives: false,
-            })
+            }
         }
-        ThreadKey::Unsent(id) => {
+        (ThreadKey::Unsent(id), _) => {
             let unsent = mailbox.unsent(id)?;
-            Some(match unsent.under {
+            match unsent.under {
                 Some(under) => Catalog {
                     hosts: host(mailbox, under.host).into_iter().collect(),
                     opened_from: Some(under.host),
@@ -109,12 +119,13 @@ pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey) -> Option<Catalog<Endpo
                     opened_from: unsent.origin.map(|origin| origin.host),
                     directives: true,
                 },
-            })
+            }
         }
-    }
+        (ThreadKey::Local(_), _) => return None,
+    })
 }
 
-/// What sending a Draft is, by its thread.
+/// What sending words is, by their thread and where they are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sending {
     /// A fresh thread's opening.
@@ -123,22 +134,28 @@ pub(crate) enum Sending {
     Tangent,
     /// A reply in a host's thread.
     Reply,
-    /// A reply to a start its host refused, `failed`: it starts again.
+    /// The opening words of a start its host could not begin, `failed`,
+    /// written again: it starts again. So does a reply written again
+    /// that its host refused while the start waits.
     Retry(MessageId),
 }
 
 impl Sending {
-    pub(crate) fn of(mailbox: &Mailbox, key: ThreadKey) -> Option<Self> {
+    pub(crate) fn of(mailbox: &Mailbox, key: ThreadKey, at: Where) -> Option<Self> {
         match key {
             ThreadKey::Local(_) => None,
-            ThreadKey::Remote(thread) => Some(match mailbox.failed_start(thread) {
-                Some(failed) => Self::Retry(failed),
-                None => Self::Reply,
-            }),
-            ThreadKey::Unsent(id) => Some(match mailbox.unsent(id)?.under {
-                Some(_) => Self::Tangent,
-                None => Self::Start,
-            }),
+            ThreadKey::Remote(thread) => match (at, mailbox.failed_start(thread)) {
+                (Where::Draft, _) | (Where::Refused, None) => Some(Self::Reply),
+                (Where::Refused | Where::Opening, Some(failed)) => Some(Self::Retry(failed)),
+                (Where::Opening, None) => None,
+            },
+            ThreadKey::Unsent(id) => match at {
+                Where::Draft | Where::Opening => Some(match mailbox.unsent(id)?.under {
+                    Some(_) => Self::Tangent,
+                    None => Self::Start,
+                }),
+                Where::Refused => None,
+            },
         }
     }
 }
@@ -169,34 +186,55 @@ pub(crate) enum Plan {
     },
 }
 
-/// What sending `key`'s Draft, `draft`, does (`held`: the user was told
-/// of its unknown tokens on this very text). An unsent thread holding
-/// only what it was opened with starts nothing, nor does one already on
-/// its way, whose Draft waits to be its thread's.
+/// What sending `draft`, written in `key` `at` its Draft or in place,
+/// does (`held`: the user was told of its unknown tokens on this very
+/// text). An unsent thread holding only what it was opened with starts
+/// nothing. Once its words are sent, its Draft is what follows them and
+/// waits to be its thread's; a host's thread whose start failed takes no
+/// reply until its opening words, written again, start it.
 pub(crate) fn plan_of(
     mailbox: &Mailbox,
     key: ThreadKey,
+    at: Where,
     draft: &Draft,
     held: bool,
 ) -> Option<Plan> {
-    let sending = Sending::of(mailbox, key)?;
-    let catalog = catalog(mailbox, key)?;
-    if let ThreadKey::Unsent(id) = key {
-        let unsent = mailbox.unsent(id)?;
-        if unsent.state != UnsentState::Writing {
-            return Some(Plan::Refuse(
-                "not started yet · this waits as the thread's draft".to_owned(),
-            ));
+    let sending = Sending::of(mailbox, key, at)?;
+    let catalog = catalog(mailbox, key, at)?;
+    match key {
+        ThreadKey::Unsent(id) => {
+            let unsent = mailbox.unsent(id)?;
+            match (&unsent.state, at) {
+                (UnsentState::Sending(_), Where::Draft) => {
+                    return Some(Plan::Refuse(
+                        "not started yet · this waits as the thread's draft".to_owned(),
+                    ));
+                }
+                (UnsentState::Refused(_), Where::Draft) => {
+                    return Some(Plan::Refuse(NOT_STARTED.to_owned()));
+                }
+                _ => {}
+            }
+            if unsent.says_nothing(draft) {
+                return Some(Plan::Refuse(format!(
+                    "nothing written beside {}",
+                    unsent.carried.trim()
+                )));
+            }
         }
-        if unsent.is_empty() {
-            return Some(Plan::Refuse(format!(
-                "nothing written beside {}",
-                unsent.carried.trim()
-            )));
+        ThreadKey::Remote(thread)
+            if at == Where::Draft && mailbox.failed_start(thread).is_some() =>
+        {
+            return Some(Plan::Refuse(NOT_STARTED.to_owned()));
         }
+        _ => {}
     }
     Some(plan(sending, &draft.text, &draft.pasted, &catalog, held))
 }
+
+/// What sending a thread's Draft says while its start failed: its opening
+/// words are what start it, written again in place.
+const NOT_STARTED: &str = "not started · enter on its opening words to write them again";
 
 /// What sending `text` does, read against `catalog`. Tokens that cannot
 /// act together refuse it, as does a start whose words name no one host;

@@ -85,6 +85,11 @@ pub enum Standing {
         reply: OutgoingId,
         reason: String,
     },
+    /// An unsent thread's opening words, which its host would not take
+    /// as a start: `failed`, until the user writes them again in place.
+    Failed {
+        reason: String,
+    },
 }
 
 /// One message as the thread shows it.

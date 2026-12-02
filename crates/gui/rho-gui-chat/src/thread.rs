@@ -20,10 +20,10 @@
 //! sends, `shift-enter` writes a new line and `escape` gives the keys
 //! back.
 //!
-//! On a `🔒` thread, `enter` on an entry pulls it into the draft instead,
-//! and sending replaces it where it was; sent empty, it deletes the entry,
-//! which `space u` brings back. `cancel edit` leaves the entry as it was.
-//! The entry being edited is kept with the draft, through a restart.
+//! `enter` on a message that can be written again makes it editable in
+//! place instead, apart from the draft ([`in_place`]): a `🔒` entry, a
+//! reply its host refused, or the opening words of a start that has not
+//! begun; `enter` saves it and `escape` leaves it as it was.
 //!
 //! `f` on a message labels every target in view, as rho-browser's hints
 //! do: links, which open as pages, folded quotes and an agent's `+2
@@ -64,10 +64,10 @@ use lefts::Lefts;
 use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::{Address, AgentId, EndpointId, MessageVersion};
 use rho_agents_client::AgentMap;
-use rho_chat::draft::{Draft, DraftImage, LocalDraft, Unsent, UnsentState};
+use rho_chat::draft::{Draft, DraftImage, Unsent, UnsentState};
 use rho_chat::mailbox::{Mailbox, Written};
 use rho_chat::main_pushes::{MainPushes, Mark};
-use rho_chat::outbox::{Outgoing, OutgoingId};
+use rho_chat::outbox::Outgoing;
 use rho_chat::protocol::MockEvent;
 use rho_chat::{ThreadId, UnsentId};
 use rho_dealer::facts::Seen;
@@ -85,7 +85,7 @@ use rho_gui_frame::{
 };
 use rho_gui_reading::{Focus, Left, Quote, Reader, SearchEnd, use_reader};
 use rho_ledger::attention::{Said, Write};
-use rho_local::{EntryId, LocalThreadId};
+use rho_local::EntryId;
 
 use crate::key::ThreadKey;
 use crate::labels::{self, TAG_THREAD, UNTAG_THREAD};
@@ -95,12 +95,12 @@ use crate::{deliver, local, use_mailbox};
 
 pub(crate) mod commands;
 pub(crate) mod flashes;
+pub(crate) mod in_place;
 pub(crate) mod lefts;
 mod listing;
 
-use commands::{
-    CANCEL_EDIT, DROP_IMAGES, FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN,
-};
+use commands::{DROP_IMAGES, FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN};
+use in_place::{Rewrite, Rewriting, Saved};
 
 /// How long the reader rests in a thread before where it is is kept
 /// across a restart ([`lefts`]).
@@ -203,19 +203,16 @@ pub(crate) fn draft_of(mailbox: &Mailbox, key: ThreadKey) -> Draft {
             .unsent(id)
             .map(|unsent| unsent.writing().clone())
             .unwrap_or_default(),
-        ThreadKey::Local(thread) => mailbox.local_draft(thread).draft.clone(),
+        ThreadKey::Local(thread) => mailbox.local_draft(thread).clone(),
     }
 }
 
-/// Writes the Draft back; a `🔒` thread's keeps the entry it edits.
+/// Writes the Draft back.
 fn set_draft_of(mailbox: &mut Mailbox, key: ThreadKey, draft: Draft) {
     match key {
         ThreadKey::Remote(thread) => mailbox.set_draft(thread, draft),
         ThreadKey::Unsent(id) => mailbox.set_unsent_draft(id, draft),
-        ThreadKey::Local(thread) => {
-            let editing = mailbox.local_draft(thread).editing;
-            mailbox.set_local_draft(thread, LocalDraft { draft, editing });
-        }
+        ThreadKey::Local(thread) => mailbox.set_local_draft(thread, draft),
     }
 }
 
@@ -239,6 +236,36 @@ fn write_back(editor: TextEditor, mut mailbox: Signal<Mailbox>, which: ThreadKey
     draft
 }
 
+/// Colours the `:tokens` in `editor`'s words that act, as `catalog` knows
+/// them or not, and offers what the one at the caret completes to while
+/// `writing`; with no catalog, as in a `🔒` thread, none.
+fn ink_tokens(
+    mut editor: TextEditor,
+    catalog: Option<rho_tokens::Catalog<EndpointId>>,
+    writing: bool,
+) {
+    let (text, pasted) = (editor.text(), editor.pasted());
+    let Some(catalog) = catalog else {
+        return;
+    };
+    let tokens = rho_tokens::scan(&text, &pasted);
+    let marks: Vec<_> = rho_tokens::classify(&tokens, &catalog)
+        .into_iter()
+        .map(|(range, class)| {
+            let ink = match class {
+                rho_tokens::Class::Known => Ink::Marked,
+                rho_tokens::Class::Unknown | rho_tokens::Class::Conflict => Ink::Attention,
+            };
+            (range, ink)
+        })
+        .collect();
+    editor.set_line_spans(rho_gui_editor::line_spans(&text, &marks));
+    let ghost = rho_tokens::completion(&text, editor.caret(), &pasted, &catalog)
+        .filter(|_| writing)
+        .and_then(|completion| completion.ghost(&text).map(str::to_owned));
+    editor.set_ghost(ghost);
+}
+
 /// What closing `key`'s screen leaves: an unsent thread with nothing
 /// written in it but the labels it was opened with goes; a `🔒` one never
 /// sent keeps what was written in it as its first entry, which these
@@ -256,20 +283,27 @@ pub(crate) fn closed(mailbox: &mut Mailbox, marks: &Marks, key: ThreadKey) -> Ve
             if rho_local::thread(marks, thread).is_some() {
                 return Vec::new();
             }
-            let text = mailbox.local_draft(thread).draft.text.trim().to_owned();
-            mailbox.set_local_draft(thread, LocalDraft::default());
+            let text = mailbox.local_draft(thread).text.trim().to_owned();
+            mailbox.set_local_draft(thread, Draft::default());
             rho_local::send(marks, thread, None, text)
         }
     }
 }
 
 /// An unsent thread's screen as it reads: its name, and once it is sent,
-/// its words on their way as its one message.
-fn unsent_opened(unsent: &Unsent) -> view::Opened {
-    let shown = match unsent.state {
-        UnsentState::Writing => Messages::default(),
-        UnsentState::Sending(_) => Messages::new(vec![Rc::from([Rc::new(Shown {
-            key: "sending".to_owned(),
+/// its words as its one message, on their way or refused.
+pub(crate) fn unsent_opened(unsent: &Unsent) -> view::Opened {
+    let standing = match &unsent.state {
+        UnsentState::Writing => None,
+        UnsentState::Sending(_) => Some(Standing::Sending),
+        UnsentState::Refused(reason) => Some(Standing::Failed {
+            reason: rho_agent_types::one_line(reason),
+        }),
+    };
+    let shown = match standing {
+        None => Messages::default(),
+        Some(standing) => Messages::new(vec![Rc::from([Rc::new(Shown {
+            key: "opening".to_owned(),
             id: None,
             voice: None,
             from: Address::User,
@@ -279,7 +313,7 @@ fn unsent_opened(unsent: &Unsent) -> view::Opened {
             rows: view::text_rows(&unsent.draft.text),
             images: Vec::new(),
             pasted: Vec::new(),
-            standing: Standing::Sending,
+            standing,
             flash: None,
             tangent: None,
         })])]),
@@ -448,12 +482,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             .work(id.message)
             .map(|work| work.words())
     });
-    // The `🔒` entry pulled into the Draft, which sending replaces: the
-    // mailbox keeps it with the Draft, through a restart.
-    let editing = use_memo(move || match which {
-        ThreadKey::Local(thread) => mailbox.read().local_draft(thread).editing,
-        _ => None,
-    });
     let markers = use_shown_memo({
         let address = address.clone();
         move || {
@@ -468,28 +496,20 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 work(),
                 &Zoned::now(),
             );
-            let zone = match which {
-                ThreadKey::Unsent(unsent) => Some(
-                    (mailbox.read().unsent(unsent))
-                        .map_or(UnsentState::Writing, |unsent| unsent.state)
-                        .word(),
-                ),
-                ThreadKey::Local(_) if editing().is_some() => Some("editing"),
-                _ => None,
-            };
-            if let Some(zone) = zone {
-                markers.insert(0, (zone.to_owned(), "quiet"));
-            }
-            // A start its host refused says so, and why, until it is sent
-            // again.
-            if let ThreadKey::Unsent(unsent) = which
-                && let Some(reason) = mailbox
-                    .read()
-                    .unsent(unsent)
-                    .and_then(|u| u.refused.clone())
-            {
-                let failed = format!("failed · {}", rho_agent_types::one_line(&reason));
-                markers.insert(1, (failed, "attention"));
+            // An unsent thread says where it is: `unsent`, `queued`, or,
+            // its host having refused it, `failed` and why, until it is
+            // sent again.
+            if let ThreadKey::Unsent(unsent) = which {
+                let state = (mailbox.read().unsent(unsent))
+                    .map_or(UnsentState::Writing, |unsent| unsent.state.clone());
+                let zone = match state {
+                    UnsentState::Refused(reason) => (
+                        format!("failed · {}", rho_agent_types::one_line(&reason)),
+                        "attention",
+                    ),
+                    state => (state.word().to_owned(), "quiet"),
+                };
+                markers.insert(0, zone);
             }
             markers
         }
@@ -559,57 +579,14 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // the one at the caret completes to while writing; none in a `🔒`
     // thread. `escape` out of `INS` takes the completion away with it.
     use_effect(move || {
-        let (text, pasted) = (editor.text(), editor.pasted());
         let writing = mode() == Mode::Insert;
-        let Some(catalog) = start::catalog(&mailbox.peek(), which) else {
-            return;
-        };
-        let mut editor = editor;
-        let tokens = rho_tokens::scan(&text, &pasted);
-        let marks: Vec<_> = rho_tokens::classify(&tokens, &catalog)
-            .into_iter()
-            .map(|(range, class)| {
-                let ink = match class {
-                    rho_tokens::Class::Known => Ink::Marked,
-                    rho_tokens::Class::Unknown | rho_tokens::Class::Conflict => Ink::Attention,
-                };
-                (range, ink)
-            })
-            .collect();
-        editor.set_line_spans(rho_gui_editor::line_spans(&text, &marks));
-        let ghost = rho_tokens::completion(&text, editor.caret(), &pasted, &catalog)
-            .filter(|_| writing)
-            .and_then(|completion| completion.ghost(&text).map(str::to_owned));
-        editor.set_ghost(ghost);
+        let catalog = start::catalog(&mailbox.peek(), which, start::Where::Draft);
+        ink_tokens(editor, catalog, writing);
     });
     // The words a fresh thread's send held on for their unknown tokens:
     // sent again as they are, the tokens are words; changed, they hold
     // again.
     let held = use_signal(|| None::<String>);
-    // A sent unsent thread's Draft is what is written after it; refused,
-    // its words come back into it: the editor shows whichever it holds.
-    let unsent_state = use_memo(move || match which {
-        ThreadKey::Unsent(id) => mailbox.read().unsent(id).map(|unsent| unsent.state),
-        _ => None,
-    });
-    let mut was_state = use_hook(|| CopyValue::new(*unsent_state.peek()));
-    use_effect(move || {
-        let state = unsent_state();
-        let was = std::mem::replace(&mut *was_state.write(), state);
-        // Only a refusal puts words in the Draft: sent, the editor emptied
-        // itself as it sent, and what is typed on after it, maybe before
-        // this runs, is already the Draft's.
-        if !(matches!(was, Some(UnsentState::Sending(_))) && state == Some(UnsentState::Writing)) {
-            return;
-        }
-        let draft = draft_of(&mailbox.peek(), which);
-        if draft.text != editor.text() {
-            let mut editor = editor;
-            editor.set_text(&draft.text);
-            editor.set_pasted(draft.pasted);
-            editor.select(draft.text.len(), draft.text.len());
-        }
-    });
     // `enter` while writing takes what the `:token` at the caret completes
     // to before it sends.
     use_hook(move || {
@@ -655,13 +632,31 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     })));
     use_context_provider(|| reader);
     let open_quotes = use_context_provider(|| OpenQuotes(Signal::new(HashSet::new()))).0;
-    // A reply its host refused, written again in place where it stands
-    // (`chat.flow Answer a message`): which, and the editor it is written
-    // in, apart from the Draft, which it leaves as it is.
+    // A message written again in place where it stands ([`in_place`]):
+    // which, and the editor it is written in, apart from the Draft, which
+    // it leaves as it is.
     let rewriting = use_editor(|| Options::new(String::new(), Height::Content));
     let rewrite = use_context_provider(|| Rewrite {
-        reply: Signal::new(None),
+        editing: Signal::new(None),
         editor: rewriting,
+    });
+    // Its `:tokens` read as what saving it sends reads them.
+    use_effect(move || {
+        let writing = mode() == Mode::Insert;
+        let at = match rewrite.editing.read().as_ref().map(|editing| editing.what) {
+            Some(Rewriting::Reply(_)) => start::Where::Refused,
+            Some(Rewriting::Opening) => start::Where::Opening,
+            Some(Rewriting::Entry(_)) | None => return,
+        };
+        let catalog = start::catalog(&mailbox.peek(), which, at);
+        ink_tokens(rewriting, catalog, writing);
+    });
+    use_hook(move || {
+        let mut editor = rewriting;
+        editor.complete_with(move || {
+            let mut editor = rewriting;
+            editor.accept_ghost()
+        });
     });
     // Writing, the point is not drawn among the messages.
     use_effect(move || reader.show(mode() != Mode::Insert));
@@ -754,14 +749,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let shown = opened.as_ref()?.1.get(at)?;
         Some((local::entry(shown)?, shown.text.clone()))
     };
-    // The refused reply the focus is on or in.
-    let refused_under = move || -> Option<OutgoingId> {
+    // The message the focus is on or in, as shown.
+    let shown_under = move || -> Option<Rc<Shown>> {
         let at = selected()?;
         let opened = opened.peek();
-        match opened.as_ref()?.1.get(at)?.standing {
-            Standing::Refused { reply, .. } => Some(reply),
-            _ => None,
-        }
+        opened.as_ref()?.1.get(at).cloned()
     };
     // Opened for a line `Places` found in one of its messages: the point
     // lands on that message. A line found in the draft opens the thread as
@@ -963,74 +955,22 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             frame.open(tangent.thread.address());
         }
     });
-    // `enter` on a `🔒` entry: it is written again in the Draft, and
-    // sending replaces it where it is.
-    let pull = move |thread: LocalThreadId, entry: EntryId, text: String| {
-        let (mut editor, mut mailbox, mut mode) = (editor, mailbox, mode);
-        if editing.peek().is_none() && !editor.text().trim().is_empty() {
-            return frame.echo("send or clear the draft first");
-        }
-        let draft = Draft {
-            text: text.clone(),
-            ..Draft::default()
-        };
-        mailbox.write().set_local_draft(
-            thread,
-            LocalDraft {
-                draft,
-                editing: Some(entry),
-            },
-        );
-        editor.set_text(&text);
-        editor.select(text.len(), text.len());
-        reader.leave();
-        mode.set(Mode::Insert);
-        editor.focus();
-    };
-    // `cancel edit`: the entry stays as it was, and the Draft is empty
-    // again, as it was before the entry was pulled into it.
-    let cancel_edit = move |thread: LocalThreadId| {
-        let (mut editor, mut mailbox) = (editor, mailbox);
-        mailbox
-            .write()
-            .set_local_draft(thread, LocalDraft::default());
-        editor.set_text("");
-        frame.echo("edit cancelled");
-    };
     // `enter` (or `ctrl-enter`) in the draft, or `send message`: the draft
     // goes, and the keys come back to the thread with the focus on the
-    // draft. A `🔒` thread's words go into its sealed entries and nowhere
-    // else; sent empty, the entry pulled into the Draft is deleted.
+    // draft. A `🔒` thread's words go into its sealed entries, a new one,
+    // and nowhere else.
     let send = move || {
         let (mut mailbox, mut editor, mut mode) = (mailbox, editor, mode);
         let draft = write_back(editor, mailbox, which);
         let text = draft.text.trim().to_owned();
         let sent = match which {
             ThreadKey::Local(thread) => {
-                let pulled = *editing.peek();
-                if text.is_empty() && pulled.is_none() {
+                if text.is_empty() {
                     return;
                 }
-                let mut attention = frame.attention();
-                let deleted = pulled.filter(|_| text.is_empty());
-                let writes = rho_local::send(&attention.peek().marks, thread, pulled, text);
-                let taken = frame.say(writes);
-                mailbox
-                    .write()
-                    .set_local_draft(thread, LocalDraft::default());
-                // Deleted, the entry comes back with `space u`, as a
-                // verdict does; the echo names it by its words.
-                if let Some(entry) = deleted
-                    && !taken.is_empty()
-                {
-                    let words = rho_local::entry_words(&attention.peek().marks, entry);
-                    let said = Said::deleted(which.address(), entry.address(), taken);
-                    attention.write().said.push(said);
-                    frame.echo(match words {
-                        Some(words) => format!("deleted entry: {words}"),
-                        None => "deleted entry".to_owned(),
-                    });
-                }
+                let writes = rho_local::send(&frame.attention().peek().marks, thread, None, text);
+                frame.say(writes);
+                mailbox.write().set_local_draft(thread, Draft::default());
                 true
             }
             // An image alone is something to send.
@@ -1038,7 +978,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             _ => {
                 let plan = {
                     let held = held.peek().as_deref() == Some(draft.text.as_str());
-                    start::plan_of(&mailbox.peek(), which, &draft, held)
+                    start::plan_of(&mailbox.peek(), which, start::Where::Draft, &draft, held)
                 };
                 // The reply settles the thread through what the column
                 // showed, never past news below a stuck draft.
@@ -1073,21 +1013,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             Written::Draft,
                         )
                     }
-                    (
-                        ThreadKey::Remote(thread),
-                        Some(Plan::Retry {
-                            failed,
-                            labels,
-                            directives,
-                        }),
-                    ) => mailbox.write().retry_start(
-                        thread,
-                        failed,
-                        labels,
-                        directives,
-                        text,
-                        Written::Draft,
-                    ),
                     _ => return,
                 };
                 if let Some(delivery) = delivery {
@@ -1107,84 +1032,97 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             }
         }
     };
-    // `enter` on a reply its host refused, or `write reply again`: it is
-    // written again where it stands, in `INS`, the Draft left as it is.
-    let rewrite_start = move |reply: OutgoingId| {
-        let Some(thread) = which.remote() else {
-            return;
-        };
-        let Some(written) = mailbox.peek().refused(thread, reply) else {
-            return;
-        };
-        let (mut editor, mut writing, mut mode) = (rewrite.editor, rewrite.reply, mode);
-        editor.set_text(&written.text);
-        editor.select(written.text.len(), written.text.len());
-        writing.set(Some(reply));
+    // `enter` on a message that can be written again in place, or `write
+    // reply again`: it is, where it stands, in `INS`, the Draft left as it
+    // is ([`in_place`]).
+    let rewrite_start = move |shown: &Shown| -> bool {
+        if !rewrite.begin(&mailbox.peek(), which, shown) {
+            return false;
+        }
+        let (editor, mut mode) = (rewrite.editor, mode);
         mode.set(Mode::Insert);
         editor.focus();
+        true
     };
-    // `enter` (or `ctrl-enter`, or `send message`) while a refused reply is
-    // written again: it goes again as it now reads, with its images, in
-    // its place's stead; sent empty, it is dropped. Either way the Draft
-    // stays as it was.
-    let resend = move || {
-        let (Some(reply), Some(thread)) = (rewrite.reply(), which.remote()) else {
+    // `enter` (or `ctrl-enter`, or `send message`) while a message is
+    // written again: it is saved as it now reads, and writing it again
+    // ends, the Draft as it was. A `🔒` entry saved empty is deleted, for
+    // `space u` to bring back.
+    let save = move || {
+        let Some((what, written)) = rewrite.written() else {
             return;
         };
-        let (mut mailbox, mut mode) = (mailbox, mode);
-        let text = rewrite.editor.text().trim().to_owned();
-        if text.is_empty() {
-            mailbox.write().drop_refused(thread, reply);
-            rewrite.end();
-            mode.set(Mode::Normal);
-            return frame.echo("dropped the reply");
+        let (mut mailbox, mut mode, mut held) = (mailbox, mode, held);
+        let mut attention = frame.attention();
+        let saved = {
+            let marks = &attention.peek().marks;
+            let was_held = held.peek().as_deref() == Some(written.text.as_str());
+            let through = seen_through.peek().unwrap_or_default();
+            in_place::save(
+                &mut mailbox.write(),
+                marks,
+                which,
+                what,
+                written.clone(),
+                was_held,
+                through,
+            )
+        };
+        let done = match saved {
+            Saved::Stays(why) => return frame.echo(why),
+            Saved::Held(why) => {
+                held.set(Some(written.text));
+                return frame.echo(why);
+            }
+            Saved::Done(done) => done,
+        };
+        if !done.writes.is_empty() {
+            let taken = frame.say(done.writes);
+            // Deleted, the entry comes back with `space u`, as a verdict
+            // does; the echo names it by its words.
+            if let Some(entry) = done.deleted
+                && !taken.is_empty()
+            {
+                let words = rho_local::entry_words(&attention.peek().marks, entry);
+                let said = Said::deleted(which.address(), entry.address(), taken);
+                attention.write().said.push(said);
+                frame.echo(match words {
+                    Some(words) => format!("deleted entry: {words}"),
+                    None => "deleted entry".to_owned(),
+                });
+            }
         }
-        let Some(mut written) = mailbox.peek().refused(thread, reply) else {
-            rewrite.end();
-            return;
-        };
-        written.text = rewrite.editor.text();
-        written.pasted = rewrite.editor.pasted();
-        let plan = start::plan_of(&mailbox.peek(), which, &written, false);
-        let through = seen_through.peek().unwrap_or_default();
-        let delivery = match plan {
-            Some(Plan::Refuse(why) | Plan::Unknown(why)) => return frame.echo(why),
-            Some(Plan::Reply { labels }) => mailbox.write().reply(
-                thread,
-                labels,
-                text,
-                Some(Seen::Topic(through)),
-                Written::Refused(reply),
-            ),
-            Some(Plan::Retry {
-                failed,
-                labels,
-                directives,
-            }) => mailbox.write().retry_start(
-                thread,
-                failed,
-                labels,
-                directives,
-                text,
-                Written::Refused(reply),
-            ),
-            _ => return,
-        };
-        if let Some(delivery) = delivery {
+        if let Some(echo) = done.echo {
+            frame.echo(echo);
+        }
+        if let Some(delivery) = done.delivery {
             deliver(frame, mailbox, delivery);
         }
         rewrite.end();
-        reader.leave();
+        if done.moved {
+            reader.leave();
+        }
         mode.set(Mode::Normal);
     };
-    // Written again, a refused reply's keys: `enter` sends it again and
-    // `shift-enter` writes a new line, in `INS` and `NOR`; `escape` in `NOR`
-    // leaves it as it was; every other key is its own Helix keys.
+    // Written again, a message's keys: `enter` saves it, unless a
+    // completion takes it, and `shift-enter` writes a new line, in `INS`
+    // and `NOR`; `escape` in `NOR` leaves it as it was; every other key is
+    // its own Helix keys.
     let rewrite_key = move |key: &KeyboardData, now: Mode| -> Keyed {
-        let mut editor = rewrite.editor;
+        let (mut editor, ctrl, alt) = (
+            rewrite.editor,
+            key.modifiers().contains(Modifiers::CONTROL),
+            key.modifiers().contains(Modifiers::ALT),
+        );
         if now == Mode::Insert {
-            if draft_send(key).is_some() {
-                resend();
+            if let Some(enter) = draft_send(key) {
+                if enter == DraftSend::OrComplete && editor.complete() {
+                    return Keyed::Handled;
+                }
+                save();
+                return Keyed::Handled;
+            }
+            if key.key() == Key::Named(NamedKey::Tab) && !ctrl && !alt && editor.accept_ghost() {
                 return Keyed::Handled;
             }
             if editor.type_ahead(key) {
@@ -1194,7 +1132,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         }
         match normal_enter(key) {
             Some(NormalEnter::Send) => {
-                resend();
+                save();
                 return Keyed::Handled;
             }
             Some(NormalEnter::NewLine) => {
@@ -1226,7 +1164,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
         let (mut editor, mut mode) = (editor, mode);
         let ctrl = key.modifiers().contains(Modifiers::CONTROL);
         let alt = key.modifiers().contains(Modifiers::ALT);
-        if rewrite.reply().is_some() {
+        if rewrite.what().is_some() {
             return rewrite_key(key, now);
         }
         if now == Mode::Insert {
@@ -1306,27 +1244,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 reader.key(key)
             }
             Focus::On(_) | Focus::In(_) => {
-                // `enter` on a `🔒` entry writes it again in the Draft,
-                // rather than stepping into it.
+                // `enter` on a message that can be written again, such as
+                // a `🔒` entry or a reply its host refused, writes it again
+                // in place, rather than stepping into it.
                 if matches!(focus, Focus::On(_))
                     && plain
                     && !reader.pending()
                     && key.key() == Key::Named(NamedKey::Enter)
-                    && let ThreadKey::Local(thread) = which
-                    && let Some((entry, text)) = on_entry()
+                    && let Some(shown) = shown_under()
+                    && rewrite_start(&shown)
                 {
-                    pull(thread, entry, text);
-                    return Keyed::Handled;
-                }
-                // `enter` on a reply its host refused writes it again in
-                // place, rather than stepping into it.
-                if matches!(focus, Focus::On(_))
-                    && plain
-                    && !reader.pending()
-                    && key.key() == Key::Named(NamedKey::Enter)
-                    && let Some(reply) = refused_under()
-                {
-                    rewrite_start(reply);
                     return Keyed::Handled;
                 }
                 // `f` on a message labels every target in view.
@@ -1468,33 +1395,25 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                         // The newest refused reply, written again in place,
                         // the focus on it.
                         if let Some(reply) = mailbox.peek().refused_reply(thread)
-                            && rewrite.reply().is_none()
+                            && rewrite.what().is_none()
                         {
                             commands.push(
                                 Command::new(&WRITE_REPLY_AGAIN, move |_, _, _| {
-                                    let key = (opened.peek().as_ref())
-                                        .and_then(|(_, shown, _)| {
-                                            shown.iter().find(|shown| {
+                                    let shown = (opened.peek().as_ref()).and_then(|(_, shown, _)| {
+                                        shown
+                                            .iter()
+                                            .find(|shown| {
                                                 matches!(
                                                     shown.standing,
                                                     Standing::Refused { reply: at, .. } if at == reply
                                                 )
                                             })
-                                        })
-                                        .map(|shown| shown.key.clone());
-                                    if let Some(key) = key {
-                                        reader.to(key);
+                                            .cloned()
+                                    });
+                                    if let Some(shown) = shown {
+                                        reader.to(shown.key.clone());
+                                        rewrite_start(&shown);
                                     }
-                                    rewrite_start(reply);
-                                })
-                                .here(),
-                            );
-                        }
-                        if rewrite.reply().is_some() {
-                            commands.push(
-                                Command::new(&CANCEL_EDIT, move |frame, _, _| {
-                                    rewrite.end();
-                                    frame.echo("edit cancelled");
                                 })
                                 .here(),
                             );
@@ -1514,12 +1433,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                             })
                             .here(),
                         );
-                        if editing.peek().is_some() {
-                            commands.push(
-                                Command::new(&CANCEL_EDIT, move |_, _, _| cancel_edit(thread))
-                                    .here(),
-                            );
-                        }
                         commands.push(Command::new(&TAG_THREAD, move |frame, _, typed| {
                             labels::tag_local(frame, mailbox, thread, typed, true)
                         }));
@@ -1529,15 +1442,13 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     }
                     ThreadKey::Unsent(_) => {}
                 }
-                if rewrite.reply().is_some() {
+                if rewrite.what().is_some() {
                     commands.push(
-                        Command::new(&SEND_MESSAGE, move |_, _, _| resend())
+                        Command::new(&SEND_MESSAGE, move |_, _, _| save())
                             .keys("enter")
                             .here(),
                     );
-                } else if !draft_of(&mailbox.peek(), which).text.trim().is_empty()
-                    || editing.peek().is_some()
-                {
+                } else if !draft_of(&mailbox.peek(), which).text.trim().is_empty() {
                     commands.push(
                         Command::new(&SEND_MESSAGE, move |_, _, _| send())
                             .keys("enter")
@@ -1612,7 +1523,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     let on_draft = (here.mode)() == Mode::Normal && off_the_mail() && !frame.is_asking();
     let stuck = !reader.at_top();
     // Writing in the draft, not in a refused reply written again.
-    let typing = (here.mode)() == Mode::Insert && rewrite.reply.read().is_none();
+    let typing = (here.mode)() == Mode::Insert && rewrite.editing.read().is_none();
     let tagged = tagged.read().clone();
     // An empty draft has no words for the user's bar to mark: its point
     // alone shows it, where the keys are on it.
@@ -2022,7 +1933,9 @@ fn MessageView(shown: Rc<Shown>, apart: bool) -> Element {
     let mut slow = use_signal(|| false);
     let sending = shown.standing == Standing::Sending;
     let rewrite = use_context::<Rewrite>();
-    let rewriting = rewrite.is(&shown.standing);
+    // Written again in place, the quiet line under it says how.
+    let hint = rewrite.hint(&shown.key);
+    let rewriting = hint.is_some();
     let at = shown.at;
     use_hook(move || {
         if !sending {
@@ -2114,13 +2027,12 @@ fn MessageView(shown: Rc<Shown>, apart: bool) -> Element {
                     }
                 }
             }
-            match &shown.standing {
-                Standing::Logged | Standing::Sending => rsx! {},
-                Standing::TakenBack => rsx! { div { class: "quiet", "· taken back" } },
-                Standing::Refused { reason, .. } if rewriting => rsx! {
-                    div { class: "quiet", "not sent · {reason} · enter sends it again, escape leaves it" }
-                },
-                Standing::Refused { reason, .. } => rsx! { div { class: "failed", "not sent · {reason}" } },
+            match (&shown.standing, hint) {
+                (_, Some(hint)) => rsx! { div { class: "quiet", "{hint}" } },
+                (Standing::Logged | Standing::Sending, None) => rsx! {},
+                (Standing::TakenBack, None) => rsx! { div { class: "quiet", "· taken back" } },
+                (Standing::Refused { reason, .. }, None) => rsx! { div { class: "failed", "not sent · {reason}" } },
+                (Standing::Failed { reason }, None) => rsx! { div { class: "failed", "failed · {reason}" } },
             }
         }
         if let Some(flashes::Flash { agent, earlier: Some(earlier) }) = shown.flash {
@@ -2302,38 +2214,6 @@ fn point_at(
         let at = event.client_coordinates();
         mode.set(Mode::Normal);
         reader.click(region.clone(), at.x as f32, at.y as f32);
-    }
-}
-
-/// A reply its host refused, being written again in place: which, while
-/// one is, and the editor it is written in, which its message shows in
-/// place of its words.
-#[derive(Clone, Copy)]
-struct Rewrite {
-    reply: Signal<Option<OutgoingId>>,
-    editor: TextEditor,
-}
-
-impl Rewrite {
-    /// The reply being written again, if one is.
-    fn reply(self) -> Option<OutgoingId> {
-        *self.reply.peek()
-    }
-
-    /// Whether `standing` is the reply being written again. Reading it
-    /// subscribes, for a refused reply alone.
-    fn is(self, standing: &Standing) -> bool {
-        match standing {
-            Standing::Refused { reply, .. } => *self.reply.read() == Some(*reply),
-            _ => false,
-        }
-    }
-
-    /// Writing again ends, the reply as it was.
-    fn end(self) {
-        let (mut reply, mut editor) = (self.reply, self.editor);
-        reply.set(None);
-        editor.set_text("");
     }
 }
 
@@ -2531,6 +2411,7 @@ fn LiveMock(
 mod tests {
     use dioxus_native::prelude::keyboard_types::Location;
     use dioxus_native::prelude::{HasKeyboardData, ModifiersInteraction};
+    use rho_local::LocalThreadId;
 
     use super::*;
 
@@ -2683,12 +2564,9 @@ mod tests {
         let marks = Marks::default();
         let fork = LocalThreadId(uuid::Uuid::from_u128(7));
         let key = ThreadKey::Local(fork);
-        let drafted = |text: &str| LocalDraft {
-            draft: Draft {
-                text: text.into(),
-                ..Draft::default()
-            },
-            editing: None,
+        let drafted = |text: &str| Draft {
+            text: text.into(),
+            ..Draft::default()
         };
         mailbox.set_local_draft(fork, drafted(" \n\n"));
         assert!(closed(&mut mailbox, &marks, key).is_empty());

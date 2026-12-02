@@ -22,10 +22,9 @@ use rho_agent_types::{
 };
 use rho_db::{RhoDb, Sen, SenValue};
 use rho_dealer::Addressed as _;
-use rho_local::EntryId;
 use senax_encoder::{Decode, Encode};
 
-use crate::draft::{Draft, DraftImage, ImageKey, LocalDraft, Unsent, UnsentState};
+use crate::draft::{Draft, DraftImage, ImageKey, Unsent, UnsentState};
 use crate::fold::{Facts, HostChat, Joins};
 use crate::outbox::{Kept, Outgoing};
 use crate::{LocalThreadId, ThreadId, UnsentId};
@@ -74,10 +73,6 @@ const RUNTIMES: TableDefinition<Host, Sen<RuntimeCatalogue>> =
 struct DraftRow {
     text: String,
     pasted: Vec<(usize, usize)>,
-    /// The address of the `🔒` entry the words replace when sent
-    /// ([`LocalDraft`]); none on any other draft.
-    #[senax(default)]
-    editing: Option<String>,
     /// The images pasted into it, their bytes kept in [`DRAFT_IMAGES`].
     #[senax(default)]
     images: Vec<ImageRef>,
@@ -96,7 +91,6 @@ impl DraftRow {
                 .iter()
                 .map(|range| (range.start, range.end))
                 .collect(),
-            editing: None,
             changed: Some(draft.changed),
             images: draft
                 .images
@@ -106,23 +100,6 @@ impl DraftRow {
                     key: image.key(),
                 })
                 .collect(),
-        }
-    }
-
-    fn of_local(local: &LocalDraft) -> Self {
-        Self {
-            editing: local.editing.map(|entry| entry.address().to_string()),
-            ..Self::of(&local.draft)
-        }
-    }
-
-    fn local_draft(self, bytes: &ImageBytes) -> LocalDraft {
-        let editing = (self.editing.as_deref())
-            .and_then(rho_dealer::Address::parse)
-            .and_then(|address| EntryId::from_address(&address));
-        LocalDraft {
-            draft: self.draft(bytes),
-            editing,
         }
     }
 
@@ -186,11 +163,14 @@ impl UnsentRow {
             origin: unsent.origin.map(thread),
             under: unsent.under.map(thread),
             sending: match unsent.state {
-                UnsentState::Writing => None,
                 UnsentState::Sending(host) => Some(host),
+                UnsentState::Writing | UnsentState::Refused(_) => None,
             },
             reply: DraftRow::of(&unsent.reply),
-            refused: unsent.refused.clone(),
+            refused: match &unsent.state {
+                UnsentState::Refused(reason) => Some(reason.clone()),
+                UnsentState::Writing | UnsentState::Sending(_) => None,
+            },
         }
     }
 
@@ -202,10 +182,15 @@ impl UnsentRow {
             carried: self.carried,
             origin: self.origin.map(thread),
             under: self.under.map(thread),
-            state: self
-                .sending
-                .map_or(UnsentState::Writing, UnsentState::Sending),
-            refused: self.refused,
+            // A start refused before its words stayed its opening was
+            // given them back in its draft, with what followed them: they
+            // read as its opening now, which the user writes again in
+            // place.
+            state: match (self.sending, self.refused) {
+                (Some(host), _) => UnsentState::Sending(host),
+                (None, Some(reason)) => UnsentState::Refused(reason),
+                (None, None) => UnsentState::Writing,
+            },
             reply: self.reply.draft(bytes),
         }
     }
@@ -444,7 +429,6 @@ mod legacy {
             origin,
             under: None,
             state,
-            refused: None,
             reply: Draft::default(),
         }
     }
@@ -616,7 +600,7 @@ pub struct Loaded {
     pub cursors: Vec<(EndpointId, ChatSeq)>,
     pub outbox: Vec<(EndpointId, u64, Outgoing)>,
     pub drafts: Vec<(ThreadId, Draft)>,
-    pub local_drafts: Vec<(LocalThreadId, LocalDraft)>,
+    pub local_drafts: Vec<(LocalThreadId, Draft)>,
     pub unsent: Vec<(UnsentId, Unsent)>,
     /// What each host offered in its last hello.
     pub runtimes: Vec<(EndpointId, RuntimeCatalogue)>,
@@ -783,7 +767,7 @@ impl Cache {
             if let Some(thread) = ThreadId::from_address(&address) {
                 drafts.push((thread, row.draft(&bytes)));
             } else if let Some(local) = LocalThreadId::from_address(&address) {
-                local_drafts.push((local, row.local_draft(&bytes)));
+                local_drafts.push((local, row.draft(&bytes)));
             }
         }
         Loaded {
@@ -871,11 +855,9 @@ impl Cache {
         self.send(Write::Draft(thread.to_string(), row, draft.images));
     }
 
-    /// A `🔒` local thread's draft, with the entry it edits.
-    pub fn write_local_draft(&self, thread: LocalThreadId, draft: &LocalDraft) {
-        let row = (!draft.is_empty()).then(|| DraftRow::of_local(draft));
-        let images = draft.draft.images.clone();
-        self.send(Write::Draft(thread.address().to_string(), row, images));
+    /// A `🔒` local thread's draft as it stands; empty drops it.
+    pub fn write_local_draft(&self, thread: LocalThreadId, draft: Draft) {
+        self.write_draft(&thread.address(), draft);
     }
 
     /// An unsent thread as it stands; `None` once it is sent or gone.
@@ -1378,31 +1360,31 @@ mod tests {
     use super::*;
     use crate::random_log::{Dice, random_log};
 
-    /// A draft kept before a `🔒` draft named the entry it edits reads as
-    /// one that edits none.
+    /// A `🔒` draft kept while an entry was pulled into it, as older
+    /// builds edited one, reads as its words alone: they stay in the
+    /// draft, and nothing is lost (the entry is edited in place now).
     #[test]
-    fn a_draft_kept_before_editing_was_kept_reads_as_editing_nothing() {
+    fn a_draft_that_edited_an_entry_keeps_its_words() {
         #[derive(Encode)]
         struct DraftRow {
             text: String,
             pasted: Vec<(usize, usize)>,
+            editing: Option<String>,
         }
         let old = DraftRow {
             text: "half".into(),
             pasted: vec![(0, 2)],
+            editing: Some("note:0000000000000000000000000000000a".into()),
         };
         let mut bytes = senax_encoder::encode(&old).unwrap();
         let read: super::DraftRow = senax_encoder::decode(&mut bytes).unwrap();
         assert_eq!(
-            read.local_draft(&ImageBytes::new()),
-            LocalDraft {
-                draft: Draft {
-                    text: "half".into(),
-                    pasted: vec![0..2],
-                    images: Vec::new(),
-                    ..Draft::default()
-                },
-                editing: None,
+            read.draft(&ImageBytes::new()),
+            Draft {
+                text: "half".into(),
+                pasted: vec![0..2],
+                images: Vec::new(),
+                ..Draft::default()
             }
         );
     }
@@ -1761,7 +1743,12 @@ mod tests {
                     assert_eq!(unsent.under, None);
                     assert_eq!(unsent.carried, "");
                     let kept = (10..=16).contains(&id.0).then_some(id.0);
-                    (kept, unsent.draft.text.clone(), unsent.origin, unsent.state)
+                    (
+                        kept,
+                        unsent.draft.text.clone(),
+                        unsent.origin,
+                        unsent.state.clone(),
+                    )
                 })
                 .collect();
             unsent.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -1952,20 +1939,11 @@ mod tests {
         cache.write_draft(&thread(2).address(), draft("under two", Vec::new()));
         cache.write_draft(&thread(2).address(), Draft::default());
         let note = LocalThreadId::from_rest(&format!("{:032x}", 5)).unwrap();
-        let editing = rho_local::EntryId::from_address(&note.address()).unwrap();
-        let local = LocalDraft {
-            draft: draft("a private one", vec![0..1, 2..7]),
-            editing: Some(editing),
-        };
-        cache.write_local_draft(note, &local);
-        // Cleared while it edits an entry, a draft is still kept: sent,
-        // it deletes the entry.
+        let local = draft("a private one", vec![0..1, 2..7]);
+        cache.write_local_draft(note, local.clone());
         let other = LocalThreadId::from_rest(&format!("{:032x}", 6)).unwrap();
-        let clearing = LocalDraft {
-            draft: Draft::default(),
-            editing: Some(editing),
-        };
-        cache.write_local_draft(other, &clearing);
+        cache.write_local_draft(other, draft("gone", Vec::new()));
+        cache.write_local_draft(other, Draft::default());
         let sent = Unsent {
             state: UnsentState::Sending(H2),
             ..Unsent::new(":tide ".into(), Some(thread(1)), Some(thread(2)))
@@ -1973,10 +1951,12 @@ mod tests {
         cache.write_unsent(UnsentId(3), Some(sent.clone()));
         cache.write_unsent(UnsentId(4), Some(Unsent::new(String::new(), None, None)));
         cache.write_unsent(UnsentId(4), None);
-        // Refused, it says why through a restart.
+        // Refused, it says why through a restart, its words apart from
+        // what was written after them.
         let refused = Unsent {
-            refused: Some("no label tide".into()),
-            ..Unsent::new(String::new(), None, None)
+            state: UnsentState::Refused("no label tide".into()),
+            reply: draft("and then", Vec::new()),
+            ..Unsent::new(":tide ".into(), None, None)
         };
         cache.write_unsent(UnsentId(5), Some(refused.clone()));
         cache.flush();
@@ -1998,7 +1978,7 @@ mod tests {
         );
         let mut local_drafts = loaded.local_drafts.clone();
         local_drafts.sort_by_key(|(thread, _)| *thread);
-        assert_eq!(local_drafts, [(note, local), (other, clearing)]);
+        assert_eq!(local_drafts, [(note, local)]);
         let mut unsent = loaded.unsent.clone();
         unsent.sort_by_key(|(id, _)| id.0);
         assert_eq!(unsent, [(UnsentId(3), sent), (UnsentId(5), refused)]);

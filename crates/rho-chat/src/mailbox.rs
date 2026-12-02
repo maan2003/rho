@@ -29,7 +29,7 @@ use rho_dealer::{Addressed as _, Claim, Marks, MarksRevision, Moved, Snapshot};
 use rho_rpc::protocol::Answer;
 
 use crate::cache::{Cache, Writes};
-use crate::draft::{Draft, DraftImage, LocalDraft, Unsent, UnsentState};
+use crate::draft::{Draft, DraftImage, Unsent, UnsentState};
 use crate::fold::HostChat;
 use crate::names::LabelNames;
 use crate::outbox::{self, Outbox, Outgoing, OutgoingId, OutgoingState, Receipt};
@@ -60,7 +60,7 @@ pub struct Mailbox {
     /// in.
     kept_outbox: Option<Vec<(EndpointId, u64, Outgoing)>>,
     drafts: HashMap<ThreadId, Draft>,
-    local_drafts: HashMap<LocalThreadId, LocalDraft>,
+    local_drafts: HashMap<LocalThreadId, Draft>,
     unsent: BTreeMap<UnsentId, Unsent>,
     /// The runtimes each host offered in its last hello, kept on disk, so
     /// `:model` knows them while the host is away.
@@ -325,13 +325,16 @@ pub enum Said {
     Refused { what: Sent, reason: String },
 }
 
-/// What a reply was written in: the thread's draft, or one of its replies
+/// What a reply was written in: the thread's draft, one of its replies
 /// the host refused, written again in place (`chat.flow Answer a
-/// message`).
+/// message`), or the thread's opening words, written again in place to
+/// retry a start that failed, which stay as they were in the log: the
+/// retry carries the words as they now read, and no image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Written {
     Draft,
     Refused(OutgoingId),
+    Opening,
 }
 
 /// What the user sent that a host refused.
@@ -897,23 +900,23 @@ impl Mailbox {
 
     /// What the user is writing in a `🔒` local thread, which no host is
     /// sent.
-    pub fn local_draft(&self, thread: LocalThreadId) -> &LocalDraft {
-        self.local_drafts.get(&thread).unwrap_or(&NO_LOCAL_DRAFT)
+    pub fn local_draft(&self, thread: LocalThreadId) -> &Draft {
+        self.local_drafts.get(&thread).unwrap_or(&NO_DRAFT)
     }
 
     /// Every `🔒` thread's draft that holds words.
     pub fn local_drafts(&self) -> impl Iterator<Item = (LocalThreadId, &Draft)> {
         self.local_drafts
             .iter()
-            .map(|(thread, draft)| (*thread, &draft.draft))
+            .map(|(thread, draft)| (*thread, draft))
     }
 
-    pub fn set_local_draft(&mut self, thread: LocalThreadId, mut draft: LocalDraft) {
-        draft.draft = draft.draft.kept_after(&self.local_draft(thread).draft);
+    pub fn set_local_draft(&mut self, thread: LocalThreadId, mut draft: Draft) {
+        draft = draft.kept_after(self.local_draft(thread));
         if *self.local_draft(thread) == draft {
             return;
         }
-        self.cache.write_local_draft(thread, &draft);
+        self.cache.write_local_draft(thread, draft.clone());
         if draft.is_empty() {
             self.local_drafts.remove(&thread);
         } else {
@@ -952,29 +955,61 @@ impl Mailbox {
         }
         match unsent.state {
             UnsentState::Writing => unsent.draft = draft,
-            UnsentState::Sending(_) => unsent.reply = draft,
+            UnsentState::Sending(_) | UnsentState::Refused(_) => unsent.reply = draft,
         }
         self.cache.write_unsent(id, Some(unsent.clone()));
     }
 
     /// Lets an unsent thread go, as closing an empty one does or `discard
-    /// thread`: one being written, or one sent that waits for its host.
-    /// Whether it was there to let go; one on its way is not, as its host
-    /// may have it already.
+    /// thread`: one being written or refused, or one sent that waits for
+    /// its host. Whether it was there to let go; one on its way is not, as
+    /// its host may have it already.
     pub fn discard_unsent(&mut self, id: UnsentId) -> bool {
-        match self.unsent.get(&id).map(|unsent| unsent.state) {
-            Some(UnsentState::Writing) => {}
-            Some(UnsentState::Sending(_)) => {
-                let Some((host, kept)) = self.outbox.withdraw_queued(id.0) else {
-                    return false;
-                };
-                self.cache.write_outbox(host, kept);
-            }
-            None => return false,
+        if self.withdraw_unsent(id).is_err() {
+            return false;
         }
         self.unsent.remove(&id);
         self.cache.write_unsent(id, None);
         true
+    }
+
+    /// Takes a sent unsent thread's words back from the outbox while they
+    /// wait there; `Err` with its host once they are on their way, and
+    /// with none for no such thread.
+    fn withdraw_unsent(&mut self, id: UnsentId) -> Result<(), Option<EndpointId>> {
+        match self.unsent.get(&id).map(|unsent| &unsent.state) {
+            Some(UnsentState::Writing | UnsentState::Refused(_)) => Ok(()),
+            Some(UnsentState::Sending(host)) => {
+                let host = *host;
+                let (host, kept) = self.outbox.withdraw_queued(id.0).ok_or(Some(host))?;
+                self.cache.write_outbox(host, kept);
+                Ok(())
+            }
+            None => Err(None),
+        }
+    }
+
+    /// The opening words of a sent unsent thread, still queued or refused,
+    /// written again in place as `words`: what waited in the outbox is
+    /// taken back, and the thread is being written again with them, what
+    /// was written after them still its draft's, for [`Self::start_thread`]
+    /// or [`Self::send_tangent`] to send them as they now read, maybe to
+    /// another host. `Err` with its host once they are on their way, as
+    /// the host may have them already; nothing changes then.
+    pub fn write_opening_again(
+        &mut self,
+        id: UnsentId,
+        words: Draft,
+    ) -> Result<(), Option<EndpointId>> {
+        if self.unsent.get(&id).map(|unsent| &unsent.state) == Some(&UnsentState::Writing) {
+            return Err(None);
+        }
+        self.withdraw_unsent(id)?;
+        let unsent = self.unsent.get_mut(&id).expect("withdrawn above");
+        unsent.state = UnsentState::Writing;
+        unsent.draft = words;
+        self.cache.write_unsent(id, Some(unsent.clone()));
+        Ok(())
     }
 
     /// Sends a fresh unsent thread to `host` as a start: `labels` and
@@ -1048,7 +1083,6 @@ impl Mailbox {
     ) -> Option<Delivery> {
         let unsent = self.unsent.get_mut(&id)?;
         unsent.state = UnsentState::Sending(host);
-        unsent.refused = None;
         self.cache.write_unsent(id, Some(unsent.clone()));
         let (_, kept) = self.outbox.keep(host, id.0, outgoing);
         self.cache.write_outbox(host, kept);
@@ -1175,9 +1209,10 @@ impl Mailbox {
     }
 
     /// The `failed` stop a start in `thread` left that no agent took up
-    /// since ([`HostChat::failed_start`]): a reply to it starts the thread
-    /// again ([`Self::retry_start`]). A retry of it on its way answers it
-    /// as a logged one does: a reply after it is a reply.
+    /// since ([`HostChat::failed_start`]): the thread's opening words,
+    /// written again in place, start it again ([`Self::retry_start`]). A retry
+    /// of it on its way answers it as a logged one does: a reply after it
+    /// is a reply.
     pub fn failed_start(&self, thread: ThreadId) -> Option<MessageId> {
         let stop = self.chat(thread.host)?.failed_start(thread.message)?;
         let retrying = self
@@ -1194,9 +1229,9 @@ impl Mailbox {
         (!retrying).then_some(stop)
     }
 
-    /// Replies in `thread` to its `failed_start`, which starts it again
-    /// with `directives` over what the start was given; as [`Self::reply`]
-    /// otherwise.
+    /// Answers `thread`'s `failed_start` with the opening words written
+    /// again, `text`, which starts it again with `directives` over what
+    /// the start was given; as [`Self::reply`] otherwise.
     pub fn retry_start(
         &mut self,
         thread: ThreadId,
@@ -1238,6 +1273,7 @@ impl Mailbox {
                 self.drop_refused(thread, refused);
                 content
             }
+            Written::Opening => Draft::default().content(text),
         };
         let (_, kept) = self.outbox.keep(
             thread.host,
@@ -1331,8 +1367,9 @@ impl Mailbox {
             Ok(Err(reason)) => {
                 let (id, kept) = self.outbox.refuse(endpoint, reason.clone());
                 let what = match self.sending_unsent(endpoint, id) {
-                    // Its words are being written again, the thread
-                    // marked with why: the outbox lets them go.
+                    // Its words stay its opening, marked with why, to be
+                    // written again in place; what was written after them
+                    // stays its draft. The outbox lets them go.
                     Some(unsent) => {
                         let (_, kept) = self
                             .outbox
@@ -1340,13 +1377,7 @@ impl Mailbox {
                             .expect("the refused post is in the outbox");
                         self.cache.write_outbox(endpoint, kept);
                         let thread = self.unsent.get_mut(&unsent).expect("it is sending");
-                        thread.state = UnsentState::Writing;
-                        thread.refused = Some(reason.clone());
-                        // Its words come back, with what was written after
-                        // them.
-                        let reply = std::mem::take(&mut thread.reply);
-                        let sent = std::mem::take(&mut thread.draft);
-                        thread.draft = sent.clone().then(reply).kept_after(&sent);
+                        thread.state = UnsentState::Refused(reason.clone());
                         self.cache.write_unsent(unsent, Some(thread.clone()));
                         Sent::Unsent(unsent)
                     }
@@ -1510,17 +1541,6 @@ static NO_DRAFT: Draft = Draft {
     pasted: Vec::new(),
     images: Vec::new(),
     changed: UnixMs(0),
-};
-
-/// A `🔒` thread's draft before the user writes any.
-static NO_LOCAL_DRAFT: LocalDraft = LocalDraft {
-    draft: Draft {
-        text: String::new(),
-        pasted: Vec::new(),
-        images: Vec::new(),
-        changed: UnixMs(0),
-    },
-    editing: None,
 };
 
 /// A host's answer, its refusal as its reason.
@@ -2066,7 +2086,7 @@ mod tests {
 
     /// What is written after a start is sent is the thread's draft: it
     /// becomes the host thread's draft once the log holds the thread, and
-    /// follows the words back, after them, when the host refuses them.
+    /// stays the draft, apart from the words, when the host refuses them.
     #[test]
     fn words_written_after_a_start_follow_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -2110,17 +2130,16 @@ mod tests {
         mailbox.set_unsent_draft(refused_start, draft("then this"));
         mailbox.delivered(ENDPOINT, refused("no"));
         let unsent = mailbox.unsent(refused_start).unwrap();
-        assert_eq!(unsent.state, UnsentState::Writing);
-        assert_eq!(unsent.writing(), &draft(":tide check\nthen this"));
-        assert!(unsent.reply.is_empty());
+        assert_eq!(unsent.state, UnsentState::Refused("no".into()));
+        assert_eq!(unsent.draft, draft(":tide check"), "its opening");
+        assert_eq!(unsent.writing(), &draft("then this"));
         mailbox.cache.flush();
         drop(mailbox);
         let (mailbox, _) = Mailbox::open(rho_db::client::open(dir.path()).unwrap()).unwrap();
         assert_eq!(mailbox.draft(thread), &draft("and the clock"));
-        assert_eq!(
-            mailbox.unsent(refused_start).unwrap().writing(),
-            &draft(":tide check\nthen this")
-        );
+        let unsent = mailbox.unsent(refused_start).unwrap();
+        assert_eq!(unsent.draft, draft(":tide check"));
+        assert_eq!(unsent.writing(), &draft("then this"));
     }
 
     /// `discard thread` lets a start go while it waits for an away host,
@@ -2158,11 +2177,12 @@ mod tests {
     }
 
     /// A refusal is the host's answer. A refused reply stays readable,
-    /// marked, and is said of its thread; a refused start is its unsent
-    /// thread being written again, its words as they were, and leaves the
-    /// outbox; and the next post goes after each.
+    /// marked, and is said of its thread; a refused start keeps its words
+    /// as its opening, marked with why, apart from what was written after
+    /// them, which stays its draft, and leaves the outbox; and the next
+    /// post goes after each.
     #[test]
-    fn a_refused_start_is_written_again_and_a_refused_reply_stays_marked() {
+    fn a_refused_start_keeps_its_words_and_a_refused_reply_stays_marked() {
         let dir = tempfile::tempdir().unwrap();
         let mut mailbox = attached(dir.path());
         mailbox
@@ -2183,6 +2203,7 @@ mod tests {
             "the reply is on its way"
         );
         mailbox.reply(THREAD, Vec::new(), "yes".into(), None, Written::Draft);
+        mailbox.set_unsent_draft(id, draft("and log it"));
         let next = mailbox.delivered(ENDPOINT, refused("thread is closed"));
         assert!(matches!(next, Then::Deliver(_)), "the start goes next");
         let next = mailbox.delivered(ENDPOINT, refused("no label tide"));
@@ -2216,22 +2237,26 @@ mod tests {
             mailbox.outbox.get(id.0).is_none(),
             "the start left the outbox"
         );
+        let refused_start = UnsentState::Refused("no label tide".into());
         let unsent = mailbox.unsent(id).unwrap();
-        assert_eq!(unsent.state, UnsentState::Writing);
-        assert_eq!(unsent.draft, draft(":tide check"));
-        assert_eq!(unsent.refused.as_deref(), Some("no label tide"));
+        assert_eq!(unsent.state, refused_start);
+        assert_eq!(unsent.draft, draft(":tide check"), "its opening");
+        assert_eq!(unsent.writing(), &draft("and log it"), "its draft");
         mailbox.cache.flush();
         drop(mailbox);
         let (mut mailbox, _) = Mailbox::open(rho_db::client::open(dir.path()).unwrap()).unwrap();
         let unsent = mailbox.unsent(id).unwrap();
-        assert_eq!(unsent.state, UnsentState::Writing);
         assert_eq!(
-            unsent.refused.as_deref(),
-            Some("no label tide"),
+            unsent.state, refused_start,
             "the thread still says it failed"
         );
+        assert_eq!(unsent.writing(), &draft("and log it"));
         assert!(mailbox.outbox.get(id.0).is_none());
-        // Sent again, it no longer says so.
+        // Its opening written again, it goes as it now reads, and no
+        // longer says it failed; its draft stays what followed.
+        mailbox
+            .write_opening_again(id, draft(":rho check"))
+            .expect("refused, it is the user's to send again");
         mailbox.start_thread(
             id,
             ENDPOINT,
@@ -2239,7 +2264,95 @@ mod tests {
             Directives::default(),
             "check".into(),
         );
-        assert_eq!(mailbox.unsent(id).unwrap().refused, None);
+        let unsent = mailbox.unsent(id).unwrap();
+        assert_eq!(unsent.state, UnsentState::Sending(ENDPOINT));
+        assert_eq!(unsent.draft, draft(":rho check"));
+        assert_eq!(unsent.writing(), &draft("and log it"));
+    }
+
+    /// A queued start's opening written again replaces it: what waited
+    /// for its first host is taken back, and the words as they now read
+    /// go to the host they name, once, what was written after them still
+    /// its draft. Once on its way, it stays as it was.
+    #[test]
+    fn a_queued_start_written_again_goes_once_to_the_host_it_now_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mailbox = attached(dir.path());
+        let other = EndpointId([7; 32]);
+        let starts = |mailbox: &Mailbox, host| {
+            (mailbox.outbox.local_under(host, None).into_iter())
+                .map(|(_, outgoing)| {
+                    let text = rho_agent_types::content_text(&outgoing.content);
+                    (text, outgoing.delivery.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        let on = |model: &str| Directives {
+            model: Some(rho_agent_types::RuntimeLabel::parse(model).unwrap()),
+            ..Directives::default()
+        };
+        let start = |model: &str| outbox::Delivery::Start {
+            directives: on(model),
+        };
+        // A reply on its way holds the start in the queue behind it.
+        mailbox
+            .reply(THREAD, Vec::new(), "first".into(), None, Written::Draft)
+            .expect("sent at once");
+        let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        mailbox.set_unsent_draft(id, draft("audit retries"));
+        mailbox.start_thread(
+            id,
+            ENDPOINT,
+            Vec::new(),
+            on("fable-high"),
+            "audit retries".into(),
+        );
+        mailbox.set_unsent_draft(id, draft("and log it"));
+        assert_eq!(starts(&mailbox, ENDPOINT).len(), 1, "queued for its host");
+
+        mailbox
+            .write_opening_again(id, draft(":host moon audit the retries"))
+            .expect("still queued");
+        mailbox.start_thread(
+            id,
+            other,
+            Vec::new(),
+            on("sol-high"),
+            "audit the retries".into(),
+        );
+        assert_eq!(
+            starts(&mailbox, ENDPOINT),
+            [],
+            "its first host gets nothing"
+        );
+        assert_eq!(
+            starts(&mailbox, other),
+            [("audit the retries".to_owned(), start("sol-high"))],
+            "the new host gets it once, as it now reads"
+        );
+        let unsent = mailbox.unsent(id).unwrap();
+        assert_eq!(unsent.state, UnsentState::Sending(other));
+        assert_eq!(unsent.writing(), &draft("and log it"), "its draft stays");
+
+        // On its way, it is the host's already: nothing changes.
+        let _ = mailbox.delivered(ENDPOINT, refused("thread is closed"));
+        let sent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+        mailbox.set_unsent_draft(sent, draft("go"));
+        mailbox
+            .start_thread(
+                sent,
+                ENDPOINT,
+                Vec::new(),
+                Directives::default(),
+                "go".into(),
+            )
+            .expect("posted at once");
+        assert_eq!(
+            mailbox.write_opening_again(sent, draft("stop")),
+            Err(Some(ENDPOINT))
+        );
+        assert_eq!(mailbox.unsent(sent).unwrap().draft, draft("go"));
+        assert_eq!(starts(&mailbox, ENDPOINT).len(), 1);
     }
 
     /// A start the host could not begin leaves a `failed` stop: the newest
@@ -2479,13 +2592,7 @@ mod tests {
             let mut mailbox = attached(dir.path());
             mailbox.reply(THREAD, Vec::new(), "kept".into(), None, Written::Draft);
             mailbox.set_draft(THREAD, pasted.clone());
-            mailbox.set_local_draft(
-                note,
-                LocalDraft {
-                    draft: draft("mine alone"),
-                    editing: None,
-                },
-            );
+            mailbox.set_local_draft(note, draft("mine alone"));
             let writing = mailbox.new_unsent(Unsent::new(":rho ".into(), Some(THREAD), None));
             mailbox.set_unsent_draft(writing, draft(":rho half"));
             let sending = mailbox.new_unsent(Unsent::new(String::new(), None, None));
@@ -2504,10 +2611,10 @@ mod tests {
         let db = rho_db::client::open(dir.path()).unwrap();
         let (mut mailbox, _events) = Mailbox::open(db).unwrap();
         assert_eq!(mailbox.draft(THREAD), &pasted);
-        assert_eq!(mailbox.local_draft(note).draft, draft("mine alone"));
+        assert_eq!(mailbox.local_draft(note), &draft("mine alone"));
         let unsent: Vec<_> = mailbox
             .unsents()
-            .map(|(id, unsent)| (id, unsent.draft.text.clone(), unsent.state))
+            .map(|(id, unsent)| (id, unsent.draft.text.clone(), unsent.state.clone()))
             .collect();
         let mut expected = vec![
             (writing, ":rho half".to_owned(), UnsentState::Writing),
@@ -2567,17 +2674,11 @@ mod tests {
             let first = changed;
             let changed = mailbox.draft(THREAD).changed;
             assert!(changed > first, "other words, a later stamp");
-            mailbox.set_local_draft(
-                note,
-                LocalDraft {
-                    draft: handed("mine"),
-                    editing: None,
-                },
-            );
+            mailbox.set_local_draft(note, handed("mine"));
             let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
             mailbox.set_unsent_draft(id, handed("a start"));
             mailbox.cache.flush();
-            let local = mailbox.local_draft(note).draft.changed;
+            let local = mailbox.local_draft(note).changed;
             let unsent = mailbox.unsent(id).unwrap().draft.changed;
             assert!(local >= before && unsent >= before);
             (changed, local, (id, unsent))
@@ -2586,7 +2687,7 @@ mod tests {
         let db = rho_db::client::open(dir.path()).unwrap();
         let (mailbox, _events) = Mailbox::open(db).unwrap();
         assert_eq!(mailbox.draft(THREAD).changed, changed);
-        assert_eq!(mailbox.local_draft(note).draft.changed, local);
+        assert_eq!(mailbox.local_draft(note).changed, local);
         assert_eq!(mailbox.unsent(unsent.0).unwrap().draft.changed, unsent.1);
     }
 

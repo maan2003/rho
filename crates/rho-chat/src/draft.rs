@@ -9,7 +9,6 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rho_agent_types::{ContentPart, EndpointId, UnixMs};
-use rho_local::EntryId;
 
 use crate::ThreadId;
 
@@ -161,24 +160,6 @@ impl Draft {
     }
 }
 
-/// A `🔒` local thread's Draft: its words, and the entry they replace when
-/// sent, while one was pulled into it to write again (`editing`). Kept
-/// together, so a restart or closing the thread never turns an edit into
-/// a new entry.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LocalDraft {
-    pub draft: Draft,
-    pub editing: Option<EntryId>,
-}
-
-impl LocalDraft {
-    /// Nothing written and nothing being edited: a draft cleared while
-    /// it edits an entry is not, as sending it deletes the entry.
-    pub fn is_empty(&self) -> bool {
-        self.draft.is_empty() && self.editing.is_none()
-    }
-}
-
 /// A thread this device is writing that no host has yet: a fresh thread,
 /// or a tangent forked under a message (`under`), named `unsent:<id>`
 /// ([`crate::UnsentId`]).
@@ -196,34 +177,37 @@ pub struct Unsent {
     /// The message a forked tangent hangs under; none for a fresh thread.
     pub under: Option<ThreadId>,
     pub state: UnsentState,
-    /// Why its host refused it the last time it was sent, its words back
-    /// in its Draft: the thread says so (`failed`) until it is sent again.
-    pub refused: Option<String>,
-    /// What the user writes once it is sent, before its host has it: the
-    /// thread's draft, which becomes the host thread's draft then, or
-    /// follows the words back should the host refuse them.
+    /// What the user writes once it is sent: the thread's draft, which
+    /// becomes the host thread's draft once its host has it, and stays
+    /// the draft, apart from the words, should the host refuse them.
     pub reply: Draft,
 }
 
-/// Where an unsent thread is: being written, or sent and waiting for its
-/// host to give it a thread.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Where an unsent thread is: being written, sent and waiting for its
+/// host to give it a thread, or sent and refused by its host. Once sent,
+/// its words are its opening message, which the user writes again in
+/// place to send them again; its Draft is what is written after them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UnsentState {
     #[default]
     Writing,
     /// In the outbox to this host, under the thread's own id; the words
     /// stay as sent until the host has them.
     Sending(EndpointId),
+    /// Its host would not take it, and why: the thread says so
+    /// (`failed`) until its words are sent again.
+    Refused(String),
 }
 
 impl UnsentState {
-    /// What the thread's title row and its row in `Places` say of it:
-    /// `unsent` while written, `queued` once sent until its host has it
-    /// (`chat.flow Start a thread`).
-    pub fn word(self) -> &'static str {
+    /// What its row in `Places` says of it: `unsent` while written,
+    /// `queued` once sent until its host has it, `failed` once its host
+    /// refused it (`chat.flow Start a thread`).
+    pub fn word(&self) -> &'static str {
         match self {
             Self::Writing => "unsent",
             Self::Sending(_) => "queued",
+            Self::Refused(_) => "failed",
         }
     }
 }
@@ -243,17 +227,16 @@ impl Unsent {
             origin,
             under,
             state: UnsentState::Writing,
-            refused: None,
             reply: Draft::default(),
         }
     }
 
     /// What its Draft holds: its words while they are written, then what
-    /// is written after them while they are on their way.
+    /// is written after them once they were sent.
     pub fn writing(&self) -> &Draft {
         match self.state {
             UnsentState::Writing => &self.draft,
-            UnsentState::Sending(_) => &self.reply,
+            UnsentState::Sending(_) | UnsentState::Refused(_) => &self.reply,
         }
     }
 
@@ -261,8 +244,14 @@ impl Unsent {
     /// it was opened with, and no image. Such a thread goes when it is
     /// closed.
     pub fn is_empty(&self) -> bool {
-        let text = self.draft.text.trim();
-        self.draft.images.is_empty() && (text.is_empty() || text == self.carried.trim())
+        self.says_nothing(&self.draft)
+    }
+
+    /// Whether `words`, as its opening, say nothing: no words, or only
+    /// the labels it was opened with, and no image.
+    pub fn says_nothing(&self, words: &Draft) -> bool {
+        let text = words.text.trim();
+        words.images.is_empty() && (text.is_empty() || text == self.carried.trim())
     }
 }
 

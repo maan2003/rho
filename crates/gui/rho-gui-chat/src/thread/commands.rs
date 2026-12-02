@@ -1,8 +1,7 @@
 //! The thread's commands, as rho-gui spelled them (`chat.Thread`). Most run
 //! what a key on the thread does: `>` and `enter`; `write reply again`
-//! does what `enter` on a reply its host refused does. `fork thread` and
-//! `cancel edit`, which a `🔒` entry pulled into the Draft and a refused
-//! reply written again offer, have no key.
+//! does what `enter` on a reply its host refused does. `fork thread` has
+//! no key.
 
 use rho_gui_frame::Spelling;
 
@@ -43,11 +42,5 @@ pub static FORK_THREAD: Spelling = Spelling {
 pub static DROP_IMAGES: Spelling = Spelling {
     name: "drop images",
     aliases: &[("remove images", 8), ("detach images", 7)],
-    argument: None,
-};
-
-pub static CANCEL_EDIT: Spelling = Spelling {
-    name: "cancel edit",
-    aliases: &[("stop editing", 8), ("discard edit", 7)],
     argument: None,
 };

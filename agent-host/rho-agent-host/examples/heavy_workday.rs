@@ -910,7 +910,7 @@ async fn seed_lab(rig: &Path, now: UnixMs, ids: &mut Ids) -> anyhow::Result<()> 
         refused,
         Address::StartFailed,
         &format!(
-            "failed · did not start · {} on lab: the host has no model opus-max\n\nreply with a corrected :repo, :dir, :model or :host to retry",
+            "failed · did not start · {} on lab: the host has no model opus-max\n\nenter on the opening words to correct :repo, :dir or :model and start again here",
             repo(rig, "rho").display()
         ),
     )?;

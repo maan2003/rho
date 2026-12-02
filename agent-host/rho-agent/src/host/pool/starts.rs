@@ -469,7 +469,8 @@ impl AgentPool {
 
     /// The stop a refused start leaves in its thread
     /// (`agents.a refused start leaves a message`): the place and the host
-    /// it could not use, and how a reply retries.
+    /// it could not use, and how its opening words, written again, start it
+    /// again.
     fn refuse(
         &self,
         write: &mut rho_db::WriteTxn,
@@ -482,7 +483,7 @@ impl AgentPool {
             write,
             thread,
             format!(
-                "failed · did not start · {place} on {}: {}\n\nreply with a corrected :repo, :dir or :model to retry here",
+                "failed · did not start · {place} on {}: {}\n\nenter on the opening words to correct :repo, :dir or :model and start again here",
                 one_line(host_label),
                 one_line(error),
             ),
