@@ -8,7 +8,7 @@ use blitz_traits::shell::{
 };
 use blitz_vibey_script::ScriptDocument;
 use rho_gui_content::island::{activate_target, island_document, island_targets};
-use rho_gui_content::{IslandLook, MockBlock, TargetAction};
+use rho_gui_content::{Images, IslandLook, MockBlock, TargetAction};
 
 fn look() -> IslandLook {
     IslandLook::new(
@@ -27,8 +27,11 @@ fn run(source: &str) -> ScriptDocument {
     let mut document = island_document(
         &MockBlock {
             source: source.to_owned(),
+            images: Default::default(),
         },
         &look(),
+        Images::default(),
+        || {},
         config,
     )
     .expect("the mock is JSX");
@@ -61,7 +64,7 @@ fn nothing_loads_and_preact_its_hooks_and_rho_are_in_scope() {
         report("file", fetch("file:///etc/hostname"));
         report("relative", fetch("secrets.txt"));
         report("data", fetch("data:text/plain,hi"));
-        report("preact", fetch("preact.js"));
+        report("preact", fetch("/preact.js"));
         __blitz_send_message([h, Fragment, render, Component, createContext, createRef,
           useState, useEffect, useMemo, useRef, useCallback, useReducer, useContext,
           useLayoutEffect, useId, rho.send].map(f => typeof f).join(" "));
@@ -161,8 +164,11 @@ fn a_jsx_syntax_error_is_refused_with_its_line() {
     let error = island_document(
         &MockBlock {
             source: "export default function App() {\n  return <div><b>bold</div>;\n}".into(),
+            images: Default::default(),
         },
         &look(),
+        Images::default(),
+        || {},
         DocumentConfig::default(),
     )
     .err()
@@ -385,8 +391,10 @@ fn an_island_reaches_no_shell_even_when_the_app_passes_one() {
             document.getElementById("file").click();
         "#
         .to_owned(),
+        images: Default::default(),
     };
-    let mut document = island_document(&block, &look(), config).expect("the mock is JSX");
+    let mut document = island_document(&block, &look(), Images::default(), || {}, config)
+        .expect("the mock is JSX");
     document.execute_scripts();
     document.poll(None);
     document.inner_mut().resolve(0.0);

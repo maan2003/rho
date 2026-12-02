@@ -10,7 +10,7 @@ use rho_agent_hosts::protocol::{
     AllowMainPushes, AskedIn, DebugReport, ForgetSavepoints, GccpApprove, GccpContact, GccpHost,
     GccpList, GccpRemove, GccpState, GitTransportPolicy, GuiTelemetryUpload, IrohApprove,
     IrohDevice, IrohDevices, IrohPair, IrohRevoke, IrohTrustInMemory, NameDevice, Open,
-    PlatformSecretsSet, PlatformStatus, Repo, Request, RevokeMainPushes, Snapshot,
+    PlatformSecretsSet, PlatformStatus, ReadAgentImage, Repo, Request, RevokeMainPushes, Snapshot,
 };
 use rho_agent_types::UnixMs;
 use rho_rpc::ClientOrigin;
@@ -434,6 +434,18 @@ where
                     .parse::<rho_agent_types::PeerAddress>()
                     .map_err(|error| anyhow::anyhow!("invalid GCCP address: {error}"))?;
                 services.pool.gccp_remove(agent, &address).await
+            })
+            .await
+        }
+        Request::ReadAgentImage(call) => {
+            respond(writer, call, |ReadAgentImage { agent, path }| async move {
+                // A tool on this machine is anyone's here: it reads no file
+                // through the host that its agent could not.
+                anyhow::ensure!(
+                    may_grant(iroh_auth, caller, origin).await,
+                    "a window reads an agent's images; this connection is no window's"
+                );
+                services.view_of(agent).await?.read_image(&path).await
             })
             .await
         }

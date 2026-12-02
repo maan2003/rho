@@ -17,7 +17,7 @@ use futures::StreamExt as _;
 
 use super::worker::{IslandControl, IslandFrame, IslandUpdate, spawn_island};
 use super::{IslandLook, IslandTarget, MockBlock, MockCause, MockPayload, TargetAction};
-use crate::Picker;
+use crate::{Images, Picker};
 
 /// The width an island is laid out at before its element is first
 /// painted, and the height `vh` units refer to: the user's screen, in
@@ -57,16 +57,18 @@ pub struct IslandHandle {
 pub type Said = Option<Box<dyn FnMut(MockPayload, MockCause)>>;
 
 /// Starts an island, once, for the component calling it, in the
-/// [`IslandLook`] the app provides as a context, its words going to
-/// `said`. The island lives as long as the component: when the component
-/// leaves the page, the island's worker ends, its script with it, and the
-/// same block shown again starts afresh from its source.
+/// [`IslandLook`] the app provides as a context, its images drawn from
+/// the app's [`Images`] context, its words going to `said`. The island lives as
+/// long as the component: when the component leaves the page, the island's
+/// worker ends, its script with it, and the same block shown again starts
+/// afresh from its source.
 pub fn use_island(block: impl FnOnce() -> MockBlock, said: impl FnOnce() -> Said) -> IslandHandle {
     let handle = use_hook(|| {
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
         let look = consume_context::<IslandLook>();
+        let images = consume_context::<Images>();
         let viewport = Viewport::new(FIRST_WIDTH, WINDOW_HEIGHT, 1.0, ColorScheme::Dark);
-        let (control, mut updates) = spawn_island(block(), viewport, look);
+        let (control, mut updates) = spawn_island(block(), viewport, look, images);
         let mut said = said();
         let shared = Rc::new(RefCell::new(Shared {
             control: Some(control),
@@ -347,6 +349,7 @@ mod tests {
                 ":root {}",
             )
         });
+        use_context_provider(Images::default);
         let Shown(shown) = use_context_provider(|| Shown(Signal::new(true)));
         rsx! {
             if shown() {
@@ -361,6 +364,7 @@ mod tests {
         let _ = use_island(
             || MockBlock {
                 source: "setInterval(() => rho.send(1), 10)".into(),
+                images: Default::default(),
             },
             || None,
         );

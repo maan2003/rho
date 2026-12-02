@@ -11,12 +11,13 @@ use rho_gui_content::island::{
     ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, IslandUpdates, TALK_BURST, TargetAction,
     TargetRect, spawn_island,
 };
-use rho_gui_content::{IslandLook, MockBlock, MockCause};
+use rho_gui_content::{Images, IslandLook, MockBlock, MockCause};
 
 fn start(source: &str) -> (rho_gui_content::island::IslandControl, IslandUpdates) {
     spawn_island(
         MockBlock {
             source: source.to_owned(),
+            images: Default::default(),
         },
         Viewport::new(600, 800, 1.0, ColorScheme::Light),
         IslandLook::new(
@@ -25,6 +26,7 @@ fn start(source: &str) -> (rho_gui_content::island::IslandControl, IslandUpdates
             400,
             ":root { --reading-surface: #222; --reading-text: #aaa; --editor-text: 15.5px; --row: 24px; }",
         ),
+        Images::default(),
     )
 }
 

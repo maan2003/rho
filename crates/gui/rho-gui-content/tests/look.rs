@@ -4,7 +4,7 @@ use blitz_dom::{Document as _, DocumentConfig, FontContext};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use blitz_vibey_script::ScriptDocument;
 use rho_gui_content::island::island_document;
-use rho_gui_content::{IslandLook, MockBlock};
+use rho_gui_content::{Images, IslandLook, MockBlock};
 
 /// Token values unlike any default, so a match can only come from them.
 const TOKENS: &str = ":root { --reading-surface: rgb(10, 20, 30); --reading-text: rgb(200, 190, 180); \
@@ -17,8 +17,10 @@ fn run(look: &IslandLook, source: &str) -> ScriptDocument {
     };
     let block = MockBlock {
         source: source.to_owned(),
+        images: Default::default(),
     };
-    let mut document = island_document(&block, look, config).expect("the mock is JSX");
+    let mut document =
+        island_document(&block, look, Images::default(), || {}, config).expect("the mock is JSX");
     document.execute_scripts();
     document.poll(None);
     document.inner_mut().resolve(0.0);

@@ -8,12 +8,18 @@
 //!
 //! # Sandbox
 //!
-//! - **No network, no files.** The document's base URL is `rho-island:///`, it
-//!   has no net or navigation provider (images, stylesheets and link clicks
-//!   load nothing), and its [`IslandFetcher`] refuses every URL but the scripts
-//!   it runs: Preact 10.29.4 and its hooks (UMD builds defining the globals
-//!   `preact` and `preactHooks`), which this crate ships, and the mock's own.
-//!   `fetch()` and `import` of anything else reject with a `TypeError`.
+//! - **No network, no files but its images.** The document's base URL is
+//!   [`ISLAND_BASE_URL`], and it has no navigation provider: link clicks load
+//!   nothing. Its net provider serves only images its message shows
+//!   ([`IslandNet`]): an `<img src>` path names a file as the agent that wrote
+//!   the mock sees it, relative to its working directory or absolute, which the
+//!   host reads and draws again as a PNG ([`crate::images`]). Nothing else
+//!   loads: no stylesheet, font or network URL, and in a message no agent on a
+//!   host wrote, no file. Its [`IslandFetcher`] refuses every URL but the
+//!   scripts it runs: Preact 10.29.4 and its hooks (UMD builds defining the
+//!   globals `preact` and `preactHooks`), which this crate ships, and the
+//!   mock's own. `fetch()` and `import` of anything else reject with a
+//!   `TypeError`.
 //! - **CPU.** What bounds the time is the worker: when one job (running
 //!   scripts, an event, a timer) takes longer than [`ISLAND_TIME_LIMIT`], the
 //!   whole island is stopped, timers and all (`chat.Mock`: `mock stopped: busy
@@ -94,11 +100,13 @@ pub mod jsx;
 mod worker;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use blitz_dom::{
     BaseDocument, Document as _, DocumentConfig, FontContext, NodeId, UserAgentStylesheet,
 };
 use blitz_traits::events::{DomEvent, EventDispatchSource};
+use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_vibey_script::{FetchError, ScriptDocument, ScriptFetcher};
 pub use component::{Island, IslandHandle, IslandProps, Said, use_island};
 use keyboard_types::{Key, Modifiers, NamedKey};
@@ -109,12 +117,16 @@ pub use worker::{
     TALK_PER_SECOND, spawn_island,
 };
 
+use crate::images::{Images, MessageImages};
+
 /// One `jsx` block from a message: a mock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockBlock {
     /// The block's text as the agent wrote it: a module body in JSX
     /// ([`jsx::compile`]).
     pub source: String,
+    /// The images its message shows, which are all its `<img>`s draw.
+    pub images: MessageImages,
 }
 
 /// What an island takes from the window it is drawn in: the fonts the
@@ -164,8 +176,75 @@ const CONTROLS: &str = "\
     th, td { padding: 0 16px 0 0; text-align: start; vertical-align: top; }\n\
     th { color: var(--title); border-bottom: 1px solid var(--seam); }\n";
 
-/// The URL every island document lives at.
-pub const ISLAND_BASE_URL: &str = "rho-island:///";
+/// The URL every island document lives at. A path relative to it, such
+/// as `out/a.png`, resolves under [`RELATIVE`], so an island's net tells
+/// it from an absolute one (`/tmp/a.png`); the scripts it runs are at the
+/// root (`/mock.js`).
+pub const ISLAND_BASE_URL: &str = "rho-island:///__rel__/";
+
+/// Where a relative path resolves, under [`ISLAND_BASE_URL`].
+const RELATIVE: &str = "/__rel__/";
+
+/// What an island's document loads besides its scripts: the images its
+/// message shows, by the path its `<img src>` names, from [`Images`].
+/// Every other request fails. Each image that arrives calls `loaded`.
+struct IslandNet {
+    images: Images,
+    shows: MessageImages,
+    loaded: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl NetProvider for IslandNet {
+    fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let url = request.url.as_str().to_owned();
+        let handler = Box::new(Loaded {
+            handler,
+            loaded: self.loaded.clone(),
+        });
+        match island_path(&request.url) {
+            Some(path) => self.shows.fetch(&self.images, &path, url, handler),
+            None => handler.error(url, "a mock loads only images, by their path".into()),
+        }
+    }
+}
+
+/// A document's handler that says when what it was handed is in the
+/// document's queue, for the worker to take it in.
+struct Loaded {
+    handler: Box<dyn NetHandler>,
+    loaded: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl NetHandler for Loaded {
+    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+        self.handler.bytes(resolved_url, bytes);
+        (self.loaded)();
+    }
+
+    fn error(self: Box<Self>, url: String, error: String) {
+        self.handler.error(url, error);
+    }
+}
+
+/// The file `url`, resolved against [`ISLAND_BASE_URL`], names: absolute,
+/// or relative to the agent's working directory. `None` for a URL no path
+/// in the island makes: another scheme, a host, a query.
+fn island_path(url: &Url) -> Option<String> {
+    if url.scheme() != "rho-island"
+        || url.host_str().is_some_and(|host| !host.is_empty())
+        || url.query().is_some()
+    {
+        return None;
+    }
+    let path = percent_encoding::percent_decode_str(url.path())
+        .decode_utf8()
+        .ok()?;
+    match path.strip_prefix(RELATIVE) {
+        Some("") => None,
+        Some(relative) => Some(relative.to_owned()),
+        None => Some(path.into_owned()),
+    }
+}
 
 /// Boa's heap limit for island scripts, in bytes of garbage collected boxes
 /// on the island's thread. Best effort: Boa counts each box, not storage it
@@ -214,22 +293,30 @@ impl ScriptFetcher for IslandFetcher {
 }
 
 /// Builds the sandboxed document an island runs in, in `look`, or says why
-/// its source is no script ([`jsx::compile`]). `config` carries what the
-/// app decides (the viewport); the sandbox replaces its base URL and its
-/// net, navigation and shell providers, and `look` its fonts and
-/// user-agent sheets. Scripts run on the document's first `poll`, or call
-/// [`execute_scripts`](ScriptDocument::execute_scripts): `rho`, Preact,
-/// its hooks and [`PRELUDE`], then the mock, whose `<body>` is empty for
-/// it.
+/// its source is no script ([`jsx::compile`]). Its images come from
+/// `images` ([`IslandNet`]), and `loaded` is called, on any thread, each
+/// time one arrives, for the document to take in its next resolve.
+/// `config` carries what the app decides (the viewport); the sandbox
+/// replaces its base URL and its net, navigation and shell providers, and
+/// `look` its fonts and user-agent sheets. Scripts run on the document's first
+/// `poll`, or call [`execute_scripts`](ScriptDocument::execute_scripts): `rho`,
+/// Preact, its hooks and [`PRELUDE`], then the mock, whose `<body>` is empty
+/// for it.
 pub fn island_document(
     block: &MockBlock,
     look: &IslandLook,
+    images: Images,
+    loaded: impl Fn() + Send + Sync + 'static,
     config: DocumentConfig,
 ) -> Result<ScriptDocument, jsx::JsxError> {
     let script = jsx::compile(&block.source)?;
     let config = DocumentConfig {
         base_url: Some(ISLAND_BASE_URL.to_owned()),
-        net_provider: None,
+        net_provider: Some(Arc::new(IslandNet {
+            images,
+            shows: block.images.clone(),
+            loaded: Arc::new(loaded),
+        })),
         navigation_provider: None,
         shell_provider: None,
         font_ctx: Some(look.fonts.clone()),
@@ -238,8 +325,8 @@ pub fn island_document(
     };
     let html = format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script>{TALK}</script>\
-         <script src=\"preact.js\"></script><script src=\"preact-hooks.js\"></script>\
-         <script>{PRELUDE}</script><script src=\"mock.js\"></script></head><body></body></html>"
+         <script src=\"/preact.js\"></script><script src=\"/preact-hooks.js\"></script>\
+         <script>{PRELUDE}</script><script src=\"/mock.js\"></script></head><body></body></html>"
     );
     let mut document =
         ScriptDocument::from_html(&html, config).with_fetcher(IslandFetcher { mock: script });

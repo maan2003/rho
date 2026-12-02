@@ -21,6 +21,7 @@
 //! the mail…` until they are in.
 
 mod drafted;
+mod images;
 mod key;
 mod labels;
 mod local;
@@ -119,6 +120,11 @@ pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> 
         pump(frame, mailbox, &pumped, events).await;
     });
     spawn(tell(frame, mailbox));
+    // The window's images, when it serves any: the files agents' messages
+    // name are read on their hosts.
+    if let Some(images) = try_consume_context::<rho_gui_content::Images>() {
+        images::read_on_hosts(frame, mailbox, &images);
+    }
     Rc::new(Chat {
         mailbox,
         frame,
@@ -2781,7 +2787,7 @@ mod tests {
             text: rho_agent_types::content_text(&opened.content),
             version: 0,
             rows: 1,
-            images: Vec::new(),
+            images: Default::default(),
             pasted: Vec::new(),
             standing: view::Standing::Logged,
             flash: None,

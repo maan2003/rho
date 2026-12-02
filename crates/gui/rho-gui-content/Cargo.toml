@@ -33,10 +33,16 @@ oxc_parser = { version = "0.161", default-features = false }
 oxc_semantic = "0.161"
 oxc_span = "0.161"
 oxc_transformer = { version = "0.161", default-features = false }
+percent-encoding.workspace = true
+rho-agent-types.workspace = true
 rho-chat.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+# The image tests draw what an island painted, and the PNGs a host sends.
+anyrender_vello_cpu = "0.19"
+image = { version = "0.25", default-features = false, features = ["png"] }
+kurbo = "0.13"
 # The markup test puts a message in a page as the thread does.
 blitz-html = { path = "../../../vendor/blitz/packages/blitz-html" }
 # `file-input`: the sandbox test clicks a live file input.

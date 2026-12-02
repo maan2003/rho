@@ -1,4 +1,4 @@
-use rho_gui_content::{Attached, Fences, MockBlock, Part, render_message};
+use rho_gui_content::{Attached, Fences, MessageImages, MockBlock, Part, render_message};
 
 /// The message's HTML parts joined, and its islands.
 fn render(source: &str) -> (String, Vec<MockBlock>) {
@@ -8,7 +8,11 @@ fn render(source: &str) -> (String, Vec<MockBlock>) {
 fn render_with(source: &str, attached: &[Attached]) -> (String, Vec<MockBlock>) {
     let mut html = String::new();
     let mut islands = Vec::new();
-    for part in render_message(source, attached, Fences::Islands).parts {
+    let images = MessageImages {
+        attached: attached.to_vec(),
+        agent: None,
+    };
+    for part in render_message(source, &images, Fences::Islands).parts {
         match part {
             Part::Html(chunk) => html.push_str(&chunk),
             Part::Island(block) => islands.push(block),
@@ -142,10 +146,11 @@ fn an_attached_image_draws_from_its_bytes_by_its_exact_name() {
 #[test]
 fn top_level_jsx_fences_become_island_parts_in_order() {
     let source = "Before\n\n```jsx\nexport default () => <button onClick={go}>one</button>;\n```\n\nMiddle\n\n```jsx title\nexport default <p>two &amp; more</p>;\n```\n```jsx\nrender(<i>three</i>, document.body);\n```\n";
-    let parts = render_message(source, &[], Fences::Islands).parts;
+    let parts = render_message(source, &MessageImages::default(), Fences::Islands).parts;
     let block = |source: &str| {
         Part::Island(MockBlock {
             source: source.to_owned(),
+            images: MessageImages::default(),
         })
     };
     assert_eq!(
@@ -178,7 +183,7 @@ fn an_html_fence_is_code() {
 #[test]
 fn a_message_whose_fences_are_code_runs_no_island() {
     let source = "Pasted:\n```jsx\nrho.send(<script>1</script>)\n```\nend\n";
-    let parts = render_message(source, &[], Fences::Code).parts;
+    let parts = render_message(source, &MessageImages::default(), Fences::Code).parts;
     let [Part::Html(html)] = parts.as_slice() else {
         panic!("one part of HTML expected: {parts:?}");
     };
@@ -190,7 +195,7 @@ fn a_message_whose_fences_are_code_runs_no_island() {
     assert!(!html.contains("<script"), "{html}");
     assert!(html.starts_with(r#"<div class="rho-run">"#), "{html}");
     // The same words from an agent hold an island.
-    let agents = render_message(source, &[], Fences::Islands).parts;
+    let agents = render_message(source, &MessageImages::default(), Fences::Islands).parts;
     assert!(agents.iter().any(|part| matches!(part, Part::Island(_))));
 }
 

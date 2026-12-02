@@ -75,9 +75,9 @@ use rho_dealer::rank::CardKind;
 use rho_dealer::when::day_said;
 use rho_dealer::{Addressed as _, Marks};
 use rho_gui_content::{
-    Attached, Fences, Images, Island, IslandHandle, IslandKey, MockBlock, MockCause, MockPayload,
-    PICK, PageLabel, PagePick, Part, TargetAction, island_key, render_message, use_island,
-    use_picker,
+    Attached, Fences, Images, Island, IslandHandle, IslandKey, MessageImages, MockBlock, MockCause,
+    MockPayload, PICK, PageLabel, PagePick, Part, TargetAction, island_key, render_message,
+    use_island, use_picker,
 };
 use rho_gui_editor::{Editor, Height, Ink, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
@@ -312,7 +312,7 @@ pub(crate) fn unsent_opened(unsent: &Unsent) -> view::Opened {
             text: unsent.draft.text.clone(),
             version: 0,
             rows: view::text_rows(&unsent.draft.text),
-            images: Vec::new(),
+            images: Default::default(),
             pasted: Vec::new(),
             standing,
             flash: None,
@@ -2133,7 +2133,7 @@ fn tangent_line(tangent: &Tangent) -> String {
 #[component]
 fn Words(
     text: String,
-    images: Vec<Attached>,
+    images: MessageImages,
     region: String,
     version: u64,
     fences: Fences,
@@ -2559,7 +2559,7 @@ mod tests {
             text: "```jsx\nexport default <button>b</button>;\n```".into(),
             version: 9,
             rows: 1,
-            images: Vec::new(),
+            images: Default::default(),
             pasted: Vec::new(),
             standing,
             flash: None,

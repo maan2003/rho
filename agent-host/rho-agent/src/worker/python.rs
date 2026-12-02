@@ -774,8 +774,7 @@ fn attached_images(text: &str, cwd: &std::path::Path) -> anyhow::Result<Vec<Cont
         .filter(|target| url::Url::parse(target).is_err())
         .map(|name| {
             let path = cwd.join(&name);
-            let data = crate::worker::image_tool::read_bounded(&path)
-                .with_context(|| format!("image {name}"))?;
+            let data = rho_image::read_bounded(&path).with_context(|| format!("image {name}"))?;
             let media_type = rho_image::media_type(&data).with_context(|| {
                 format!(
                     "image {name}: {} is not a PNG, JPEG, WebP, GIF or SVG image",

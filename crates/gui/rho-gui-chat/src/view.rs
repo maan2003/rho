@@ -14,7 +14,7 @@ use rho_chat::mailbox::Mailbox;
 use rho_chat::outbox::{OutgoingId, OutgoingState};
 use rho_chat::voices::{Said, Voiced, Voices, short_tag};
 use rho_chat::{HostChat, ThreadId};
-use rho_gui_content::Attached;
+use rho_gui_content::{AgentMessage, Attached, MessageImages};
 
 use crate::key::ThreadKey;
 use crate::thread::flashes::{Flash, Fold};
@@ -150,8 +150,9 @@ pub struct Shown {
     /// About how many rows the words wrap to at a message's measure: how
     /// tall it is thought to be until it is drawn.
     pub rows: usize,
-    /// The images its words show ([`attached`]).
-    pub images: Vec<Attached>,
+    /// The images its words show: those it attached ([`attached`]) and,
+    /// for an agent's message, the files that agent names by path.
+    pub images: MessageImages,
     /// The images pasted with its words, which they do not show: drawn
     /// under them ([`pasted`]).
     pub pasted: Vec<Attached>,
@@ -543,7 +544,7 @@ impl ThreadView {
                     text,
                     // A message on its way keeps its words.
                     version: 0,
-                    images: Vec::new(),
+                    images: Default::default(),
                     pasted: Vec::new(),
                     standing: match &outgoing.state {
                         OutgoingState::Queued => Standing::Sending,
@@ -771,9 +772,20 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
         rows: text_rows(&text),
         text,
         version: mail.version().0.0,
-        images: attached(thread.host, mail)
-            .map(|(image, _)| image)
-            .collect(),
+        images: MessageImages {
+            attached: attached(thread.host, mail)
+                .map(|(image, _)| image)
+                .collect(),
+            agent: match mail.from {
+                Address::Agent(agent) => Some(AgentMessage {
+                    host: thread.host,
+                    agent,
+                    message: mail.id,
+                    version: mail.version().0,
+                }),
+                _ => None,
+            },
+        },
         pasted: pasted(thread.host, mail).map(|(image, _)| image).collect(),
         standing: match mail.revision {
             // An edit shows no mark: the words are what the message says now.
@@ -955,6 +967,73 @@ mod tests {
             ]
         );
         assert_eq!(through, 4);
+    }
+
+    /// An agent's message reads the files it names on its host, as of its
+    /// version; the user's own names no file.
+    #[test]
+    fn only_an_agents_message_names_files_on_its_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut mailbox, _events) = Mailbox::open(db).unwrap();
+        mailbox.streams(HostId(0), "lab", None, &Link::detached());
+        mailbox.heard(MailEvent::Hello {
+            host: HostId(0),
+            endpoint: ENDPOINT,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        let agent =
+            rho_agent_types::AgentId::from_counter(1, &rho_agent_types::AgentIdDomain(1)).unwrap();
+        let mut answer = posted(2, Some(1), Voice::Message, "![shot](/tmp/shot.png)");
+        if let ChatEvent::Posted { from, .. } = &mut answer.event {
+            *from = Address::Agent(agent);
+        }
+        mailbox.heard(MailEvent::Records {
+            host: HostId(0),
+            records: vec![
+                posted(1, None, Voice::Message, "![mine](/tmp/mine.png)"),
+                answer,
+                ChatRecord {
+                    seq: ChatSeq(3),
+                    at: UnixMs(3000),
+                    event: ChatEvent::Revised {
+                        message: MessageId(ChatSeq(2)),
+                        author: agent,
+                        content: vec![ContentPart::Text {
+                            text: "![shot](/tmp/shot.png) again".into(),
+                        }],
+                    },
+                },
+            ],
+        });
+        let id = ThreadId {
+            host: ENDPOINT,
+            message: MessageId(ChatSeq(1)),
+        };
+        let (_, shown, _) = ThreadView::default()
+            .read(&mailbox, id, &|_, _| None, &HashSet::new(), |_| {})
+            .unwrap();
+        let named: Vec<_> = shown
+            .iter()
+            .map(|shown| (shown.text.as_str(), shown.images.agent))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("![mine](/tmp/mine.png)", None),
+                (
+                    "![shot](/tmp/shot.png) again",
+                    Some(rho_gui_content::AgentMessage {
+                        host: ENDPOINT,
+                        agent,
+                        message: MessageId(ChatSeq(2)),
+                        version: ChatSeq(3),
+                    })
+                ),
+            ]
+        );
     }
 
     /// A message with messages written under it starts its one tangent,

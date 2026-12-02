@@ -69,7 +69,7 @@ pub(crate) fn messages(
                 text: entry.text.clone(),
                 version: at,
                 rows: text_rows(&entry.text),
-                images: Vec::new(),
+                images: Default::default(),
                 pasted: Vec::new(),
                 standing: Standing::Logged,
                 flash: None,

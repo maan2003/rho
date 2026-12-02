@@ -28,7 +28,7 @@ pub mod pick;
 /// inside an element of class `rho-message`, in the frame's tokens.
 pub const CSS: &str = include_str!("message.css");
 
-pub use images::{Attached, Images};
+pub use images::{AgentImage, AgentMessage, Attached, Images, MessageImages, ReadImage};
 pub use island::{
     Island, IslandHandle, IslandKey, IslandLook, IslandTarget, MockBlock, MockCause, MockPayload,
     Said, TargetAction, island_key, use_island,
@@ -64,32 +64,32 @@ pub enum Fences {
 /// produce it: every `<` from the source is escaped.
 const SPLIT: &str = "<!--rho-island-->";
 
-/// Renders one message's source text, with the images it `attached`, its
+/// Renders one message's source text, with the `images` it shows, its
 /// `jsx` blocks as `fences` says.
-pub fn render_message(source: &str, attached: &[Attached], fences: Fences) -> Rendered {
+pub fn render_message(source: &str, images: &MessageImages, fences: Fences) -> Rendered {
     let arena = Arena::new();
     let mut options = markdown_options();
     let root = parse_document(&arena, source, &options);
-    // An image the message attached draws from its bytes ([`images`]).
-    // Any other would load its URL from the network when the thread draws
-    // it, at the request of whoever wrote the message. It shows as a link
-    // to that URL instead, its alt text as the link's words.
+    // An image the message attached draws from its bytes, and one an
+    // agent's message names by path from the file its host reads
+    // ([`images`]). Any other would load its URL from the network when
+    // the thread draws it, at the request of whoever wrote the message.
+    // It shows as a link to that URL instead, its alt text as the link's
+    // words.
+    let mut srcs: HashMap<String, String> = HashMap::new();
     for node in root.descendants() {
         let mut data = node.data_mut();
-        if let NodeValue::Image(link) = &data.value
-            && !attached.iter().any(|image| image.name == link.url)
-        {
-            data.value = NodeValue::Link(link.clone());
+        if let NodeValue::Image(link) = &data.value {
+            match images.src(&link.url) {
+                Some(src) => {
+                    srcs.insert(link.url.clone(), src);
+                }
+                None => data.value = NodeValue::Link(link.clone()),
+            }
         }
     }
-    let srcs: HashMap<String, String> = attached
-        .iter()
-        .map(|image| (image.name.clone(), image.src.clone()))
-        .collect();
     options.extension.image_url_rewriter = Some(Arc::new(move |name: &str| {
-        srcs.get(name)
-            .cloned()
-            .expect("every image left is attached")
+        srcs.get(name).cloned().expect("every image left draws")
     }));
     // Blocks written on consecutive lines read together, with no blank
     // row between them, as the thread has always shown a message.
@@ -135,6 +135,7 @@ pub fn render_message(source: &str, attached: &[Attached], fences: Fences) -> Re
         if let NodeValue::CodeBlock(block) = &data.value {
             blocks.push(MockBlock {
                 source: block.literal.clone(),
+                images: images.clone(),
             });
         }
         data.value = NodeValue::Raw(SPLIT.to_owned());

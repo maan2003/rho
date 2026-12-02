@@ -64,9 +64,10 @@ fn message() -> String {
 
 fn app() -> Element {
     use_context_provider(|| LOOK.with(|look| look.borrow_mut().take()).unwrap());
+    use_context_provider(rho_gui_content::Images::default);
     let family =
         use_hook(|| std::env::var("RHO_GUI_FONT_FAMILY").unwrap_or_else(|_| "Rho Font".to_owned()));
-    let parts = use_hook(|| render_message(&message(), &[], Fences::Islands).parts);
+    let parts = use_hook(|| render_message(&message(), &Default::default(), Fences::Islands).parts);
     let picker = use_picker();
     let root: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
 

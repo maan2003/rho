@@ -67,6 +67,30 @@ fn is_svg(bytes: &[u8]) -> bool {
 
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 
+/// A regular file of at most [`MAX_SOURCE_BYTES`], as an image is read
+/// before [`prepare`].
+pub fn read_bounded(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let max_len = MAX_SOURCE_BYTES;
+    let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(metadata.is_file(), "not a regular file: {}", path.display());
+    anyhow::ensure!(
+        metadata.len() <= max_len as u64,
+        "{} is {} bytes, over the {max_len} byte limit",
+        path.display(),
+        metadata.len()
+    );
+    let mut contents = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_len as u64 + 1).read_to_end(&mut contents)?;
+    anyhow::ensure!(
+        contents.len() <= max_len,
+        "{} grew past the {max_len} byte limit while reading",
+        path.display()
+    );
+    Ok(contents)
+}
+
 /// Decode one supported image to pixels, resize it to the model budget, and
 /// encode a metadata-free, single-frame PNG.
 pub async fn prepare(bytes: Vec<u8>) -> anyhow::Result<PreparedImage> {

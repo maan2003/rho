@@ -9252,6 +9252,7 @@ dependencies = [
  "rho-desktop-proto",
  "rho-fake-model",
  "rho-fs-view",
+ "rho-image",
  "rho-inference",
  "rho-iroh-auth",
  "rho-ledger",
@@ -9777,6 +9778,7 @@ name = "rho-gui-content"
 version = "0.1.0"
 dependencies = [
  "anyrender",
+ "anyrender_vello_cpu",
  "blitz-dom",
  "blitz-html",
  "blitz-paint",
@@ -9785,7 +9787,9 @@ dependencies = [
  "comrak",
  "dioxus-native",
  "futures",
+ "image",
  "keyboard-types",
+ "kurbo",
  "oxc_allocator",
  "oxc_ast",
  "oxc_codegen",
@@ -9795,6 +9799,8 @@ dependencies = [
  "oxc_span",
  "oxc_transformer",
  "parley",
+ "percent-encoding",
+ "rho-agent-types",
  "rho-chat",
  "url",
 ]

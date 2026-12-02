@@ -56,6 +56,10 @@ rho_rpc::calls! {
         GccpList(GccpList) -> GccpState;
         GccpApprove(GccpApprove) -> ();
         GccpRemove(GccpRemove) -> ();
+        /// Answered with the image at `path` as the agent sees it, drawn
+        /// again as a PNG by the host. Refused on a connection from this
+        /// machine that the host does not trust for good.
+        ReadAgentImage(ReadAgentImage) -> Vec<u8>, priority None;
     }
 }
 
@@ -193,6 +197,15 @@ pub struct AllowMainPushes {
 pub struct AskedIn {
     pub thread: rho_agent_types::MessageId,
     pub settles: Option<rho_agent_types::MessageVersion>,
+}
+
+/// An image an agent's words show by a path, not attached (`chat.Mock`'s
+/// `<img>`): `path` as `agent` sees it, absolute or relative to its
+/// directory. A URL is refused.
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct ReadAgentImage {
+    pub agent: rho_agent_types::AgentId,
+    pub path: String,
 }
 
 /// Ends the lease on `repo` for `workset` now.

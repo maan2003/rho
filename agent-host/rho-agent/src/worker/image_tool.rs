@@ -45,35 +45,12 @@ impl ImageTools {
         // Any file the notebook could open itself: its Python reads
         // anywhere this process can, so a narrower view would protect nothing.
         let path = visible.clone();
-        let bytes = tokio::task::spawn_blocking(move || read_bounded(&path))
+        let bytes = tokio::task::spawn_blocking(move || rho_image::read_bounded(&path))
             .await
             .context("image read task panicked")??;
         let prepared = rho_image::prepare_with_detail(bytes, args.detail).await?;
         Ok((visible, prepared))
     }
-}
-
-/// A regular file of at most [`rho_image::MAX_SOURCE_BYTES`].
-pub(crate) fn read_bounded(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let max_len = rho_image::MAX_SOURCE_BYTES;
-    let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let metadata = file.metadata()?;
-    anyhow::ensure!(metadata.is_file(), "not a regular file: {}", path.display());
-    anyhow::ensure!(
-        metadata.len() <= max_len as u64,
-        "{} is {} bytes, over the {max_len} byte limit",
-        path.display(),
-        metadata.len()
-    );
-    let mut contents = Vec::with_capacity(metadata.len() as usize);
-    file.take(max_len as u64 + 1).read_to_end(&mut contents)?;
-    anyhow::ensure!(
-        contents.len() <= max_len,
-        "{} grew past the {max_len} byte limit while reading",
-        path.display()
-    );
-    Ok(contents)
 }
 
 #[cfg(test)]

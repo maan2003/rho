@@ -33,6 +33,7 @@ use super::{
     IslandLook, IslandTarget, MockBlock, MockPayload, TargetAction, activate_target,
     focused_target, island_document, island_targets,
 };
+use crate::images::Images;
 
 /// The longest one job of an island's worker may take before the island is
 /// stopped.
@@ -193,12 +194,18 @@ enum Request {
     Blur,
     /// Presses the control that holds the focus.
     Press,
+    /// An image the document asked for arrived: it takes it in as it lays
+    /// out again.
+    Loaded,
 }
 
 /// The window's side of a running island: where it sends what happened.
 /// The island runs while this is held; dropping it ends the worker.
 pub struct IslandControl {
-    requests: mpsc::Sender<Request>,
+    /// The one strong hold on the channel: the document's net holds it
+    /// weakly, to say an image arrived ([`Request::Loaded`]), so dropping
+    /// this ends the worker.
+    requests: Arc<mpsc::Sender<Request>>,
 }
 
 impl IslandControl {
@@ -234,13 +241,15 @@ impl IslandControl {
 
 /// Starts `block` on a worker thread. `viewport` is the first size (the
 /// element's width; the window's height, which `vh` units refer to) and
-/// `look` the window's fonts and the look the document starts from.
+/// `look` the window's fonts and the look the document starts from. Its
+/// `<img>`s draw from `images` ([`MockBlock::images`]).
 pub fn spawn_island(
     block: MockBlock,
     viewport: Viewport,
     look: IslandLook,
+    images: Images,
 ) -> (IslandControl, IslandUpdates) {
-    let (control, updates, _) = spawn_watched(block, viewport, look);
+    let (control, updates, _) = spawn_watched(block, viewport, look, images);
     (control, updates)
 }
 
@@ -250,8 +259,16 @@ fn spawn_watched(
     block: MockBlock,
     viewport: Viewport,
     look: IslandLook,
+    images: Images,
 ) -> (IslandControl, IslandUpdates, Weak<Busy>) {
     let (requests, incoming) = mpsc::channel();
+    let requests = Arc::new(requests);
+    let wake = Arc::downgrade(&requests);
+    let loaded = move || {
+        if let Some(requests) = wake.upgrade() {
+            let _ = requests.send(Request::Loaded);
+        }
+    };
     let (updates, receiver) = Updates::new();
     let busy = Arc::new(Busy::new());
 
@@ -272,7 +289,9 @@ fn spawn_watched(
         .stack_size(8 << 20)
         .spawn(move || {
             run_caught(updates, move |updates| {
-                run(block, viewport, look, incoming, updates, busy)
+                run(
+                    block, viewport, look, images, loaded, incoming, updates, busy,
+                )
             })
         })
         .expect("the OS starts a thread");
@@ -382,10 +401,13 @@ pub(super) static RUNNING: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 pub(super) static ONE_TEST_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     block: MockBlock,
     viewport: Viewport,
     look: IslandLook,
+    images: Images,
+    loaded: impl Fn() + Send + Sync + 'static,
     requests: mpsc::Receiver<Request>,
     updates: Updates,
     busy: Arc<Busy>,
@@ -407,7 +429,7 @@ fn run(
         ..Default::default()
     };
     // Timers are driven from here: no thread of the engine's own.
-    let document = match island_document(&block, &look, config) {
+    let document = match island_document(&block, &look, images, loaded, config) {
         Ok(document) => document,
         Err(error) => {
             updates.send(Sent::Stopped(format!("mock stopped: {error}")));
@@ -502,6 +524,8 @@ impl Worker {
                 }
             }
             Request::Blur => self.document.inner_mut().clear_focus(),
+            // The next resolve takes it in.
+            Request::Loaded => {}
             Request::Press => {
                 if let Some(target) = focused_target(&mut self.document)
                     && target.action == TargetAction::Click
@@ -731,9 +755,11 @@ mod tests {
                 source: "function f() { for (let i = 0; i < 999999; i++) {} }\n\
                          for (;;) { f() }"
                     .into(),
+                images: Default::default(),
             },
             viewport(),
             look(),
+            Images::default(),
         );
         let started = Instant::now();
         let stopped = loop {
@@ -771,9 +797,11 @@ mod tests {
                          return () => clearInterval(t) }, []);\n\
                          return <p>{n}</p>;\n}"
                     .into(),
+                images: Default::default(),
             },
             viewport(),
             look(),
+            Images::default(),
         );
         // The window is busy elsewhere while the island draws.
         std::thread::sleep(Duration::from_millis(500));

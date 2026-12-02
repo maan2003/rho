@@ -156,7 +156,7 @@ mod tests {
             text: key.to_owned(),
             version: 0,
             rows: 1,
-            images: Vec::new(),
+            images: Default::default(),
             pasted: Vec::new(),
             standing: Standing::Logged,
             flash: flash.map(|agent| Flash {

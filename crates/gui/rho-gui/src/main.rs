@@ -290,7 +290,8 @@ fn run() -> Result<()> {
         ));
     let (navigation, clicks) = links::Clicks::new();
     CLICKS.with(|slot| *slot.borrow_mut() = Some(clicks));
-    // The window fetches only the images messages attached.
+    // The window fetches only the images messages show: those attached,
+    // and the files agents' messages name, read on their hosts.
     let images = rho_gui_content::Images::default();
     let net = Arc::new(images.clone());
     dioxus_native::launch_cfg(

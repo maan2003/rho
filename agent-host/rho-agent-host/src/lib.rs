@@ -18,6 +18,7 @@ use rho_inference::Accounts;
 use rho_rpc::protocol::{Open, Opened, Protocol, read_frame, write_frame};
 use tokio::sync::Mutex as TokioMutex;
 
+mod agent_images;
 mod agents;
 pub mod debug;
 mod desktop;
@@ -1164,6 +1165,31 @@ impl Services {
         }
         let workset = read.workset(head.workset).context("no such workset")?;
         Ok(rho_agent::host::pool::workset_root(&workset.kind))
+    }
+
+    /// Where the agent sees its files ([`agent_images::View`]): its
+    /// directory, and its workset's directory at `/src` when the workset
+    /// is mounted there.
+    async fn view_of(&self, agent: AgentId) -> anyhow::Result<agent_images::View> {
+        let cwd = self.cwd_of(agent)?;
+        let (workset, kind) = {
+            let read = self.db.read();
+            let head = read.agent(agent).context("no such agent")?;
+            let workset = read.workset(head.workset).context("no such workset")?;
+            (head.workset, workset.kind)
+        };
+        let src = match kind {
+            rho_agent_types::WorksetKind::Isolated => Some(
+                self.pool
+                    .worksets()
+                    .open_workset(workset)
+                    .await?
+                    .root()
+                    .to_owned(),
+            ),
+            rho_agent_types::WorksetKind::Host { .. } => None,
+        };
+        Ok(agent_images::View { cwd, src })
     }
 }
 

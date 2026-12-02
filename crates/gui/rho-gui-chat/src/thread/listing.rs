@@ -307,7 +307,7 @@ mod tests {
             text: text.to_owned(),
             version: 0,
             rows: text_rows(text),
-            images: Vec::new(),
+            images: Default::default(),
             pasted: Vec::new(),
             standing: Standing::Logged,
             flash: None,
