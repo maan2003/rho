@@ -37,7 +37,7 @@ use rho_agents_client::quota::{HostNames, Quotas};
 use rho_agents_client::remote::AgentsLink;
 use rho_agents_client::usage::{DayMark, MODEL_BANDS, SeriesColor, dollars};
 use rho_dealer::Addressed as _;
-use rho_gui_content::{PagePick, use_picker};
+use rho_gui_content::{PageLabel, PagePick, use_picker};
 use rho_gui_frame::search::{ItemTexts, use_item_search};
 use rho_gui_frame::{
     Behaviour, CardHere, Keyed, Mode, SWITCH_CLAUDE_ACCOUNT, ScreenProps, use_here, use_screen,
@@ -426,12 +426,7 @@ pub(crate) fn ChartScreen(props: ScreenProps) -> Element {
                     }
                 }
                 for label in picker.page_labels() {
-                    span {
-                        class: "rho-island-label",
-                        style: "left: {label.rect.x}px; top: {label.rect.y}px;",
-                        b { "{label.typed}" }
-                        "{label.rest}"
-                    }
+                    PageLabel { label }
                 }
             }
         }

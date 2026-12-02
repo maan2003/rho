@@ -76,3 +76,9 @@
    none of them: not a button label's first letter, nor a field's value. */
 .rho-island > .rho-island-label { transform: translateY(calc(4px - 100%)); }
 .rho-island-label b { color: var(--failed); }
+/* A label over a target in a screen's page; a link's carries the host it
+   goes to beside it, in `attention` when the link's words name another. */
+.rho-page-label { position: absolute; display: flex; font-size: 12px; line-height: 1.2; }
+.rho-page-label > .rho-island-label { position: static; }
+.rho-link-host { padding: 1px 4px; background: var(--command-strip); color: var(--reading-text); }
+.rho-link-host-other { color: var(--attention); font-weight: 700; }

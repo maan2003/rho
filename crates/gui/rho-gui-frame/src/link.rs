@@ -10,11 +10,15 @@ use crate::Frame;
 const OPEN_PAGE: &str = "open page";
 
 /// Opens a link, as `enter` or a click on a message's link and `g x` in
-/// an editor do: a web address as a page; anything else says that
-/// nothing opens it.
+/// an editor do: a web address as a page, the echo line saying the
+/// whole address it opened, since a link's words may say another;
+/// anything else says that nothing opens it.
 pub fn open_link(frame: Frame, href: &str) {
     match web_address(href) {
-        Ok(url) => frame.run_named(OPEN_PAGE, Some(url.into())),
+        Ok(url) => {
+            frame.echo(format!("opened: {url}"));
+            frame.run_named(OPEN_PAGE, Some(url.into()));
+        }
         Err(refused) => frame.echo(refused),
     }
 }

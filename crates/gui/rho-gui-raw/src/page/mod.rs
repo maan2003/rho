@@ -31,8 +31,8 @@ use rho_browser::bookmarks::{self, BookmarkId};
 use rho_browser::browser::{Blocking, Browser, HANDOFF_ATTEMPTS, HANDOFF_PATIENCE, Work};
 use rho_browser::pages::{GRACE, Pages};
 use rho_browser::{
-    PLACE, PageId, PageMetadata, Typed, bookmark_page, live_pages, page_open_echo, recent_pages,
-    title, typed_page, typed_url,
+    PLACE, PageId, PageMetadata, Typed, bookmark_page, live_pages, page_heading, page_open_echo,
+    recent_pages, title, typed_page, typed_url,
 };
 use rho_browser_wayland::{BrowserCursor, BrowserEvent};
 use rho_dealer::{Address, Addressed as _};
@@ -60,6 +60,17 @@ pub static BOOKMARK_PAGE: Spelling = Spelling {
     name: "bookmark page",
     aliases: &[("bookmark", 9), ("save page", 7), ("favorite", 6)],
     argument: Some("name"),
+};
+
+pub static COPY_PAGE_ADDRESS: Spelling = Spelling {
+    name: "copy page address",
+    aliases: &[
+        ("copy url", 9),
+        ("copy link", 8),
+        ("copy address", 9),
+        ("yank url", 6),
+    ],
+    argument: None,
 };
 
 pub static REMOVE_BOOKMARK: Spelling = Spelling {
@@ -417,6 +428,7 @@ impl Browsing {
             .and_then(|page| Some((page, rho_browser::native_host::page_metadata(page)?)))
             .and_then(|(page, meta)| Some((title(page), bookmarks::page_url(&meta.url)?)));
         let current = here.as_ref().map(|(_, url)| url.clone());
+        let in_view = frame.here().as_ref().and_then(PageId::from_address);
         let target = match &here {
             Some((title, _)) => Target::Here(title.clone()),
             None => Target::Shown("asks for an address".to_owned()),
@@ -436,6 +448,15 @@ impl Browsing {
                 remove_bookmark(frame, current.clone(), name)
             }),
         ]
+        .into_iter()
+        .chain(in_view.map(|page| {
+            let shell = self.shell.clone();
+            Command::new(&COPY_PAGE_ADDRESS, move |frame, _, _| {
+                copy_address(frame, shell.as_ref(), page)
+            })
+            .target(Target::Here(title(page)))
+        }))
+        .collect()
     }
 
     /// The open pages and the bookmarks, for `Places`.
@@ -621,9 +642,23 @@ fn remove_named(frame: Frame, kept: &[bookmarks::Bookmark], name: &str) {
     frame.echo(format!("removed bookmark: {}", gone.title));
 }
 
-/// What a page is called on its screen and in the echo: `web › <title>`.
+/// What a page is called on its screen and in the echo:
+/// `web › <host> · <title>`.
 pub(crate) fn heading(page: PageId) -> String {
-    format!("{PLACE} › {}", title(page))
+    page_heading(page)
+}
+
+/// Puts the address `page` is at on the clipboard (`copy page address`,
+/// `y` in `NOR`), the whole of it in the echo.
+fn copy_address(frame: Frame, shell: Option<&Arc<dyn ShellProvider>>, page: PageId) {
+    let Some(url) = rho_browser::native_host::page_metadata(page).map(|meta| meta.url) else {
+        return frame.echo("copy page address: the page has no address yet");
+    };
+    let copied = shell.is_some_and(|shell| shell.set_clipboard_text(url.clone()).is_ok());
+    frame.echo(match copied {
+        true => format!("copied: {url}"),
+        false => format!("copy page address: the clipboard took nothing · {url}"),
+    });
 }
 
 /// The CSS cursor for the one Chrome shows.
@@ -718,6 +753,10 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
                             mode.set(Mode::Insert);
                             return Keyed::Handled;
                         }
+                        if plain && key == Key::Character("y".into()) {
+                            copy_address(browsing.frame, browsing.shell.as_ref(), page);
+                            return Keyed::Handled;
+                        }
                         Keyed::Passed
                     }
                 }
@@ -793,16 +832,14 @@ fn PagePlace(page: PageKey, browsing: BrowsingKey) -> Element {
             css_cursor(browsing.browser.borrow().cursor(page))
         }
     });
-    // As rho-gui's top row named it: the title, then the place, quiet.
+    // Where the page really is leads: `web › <host> · <title>`.
     let name = use_memo(move || {
         tabs();
-        title(page)
+        heading(page)
     });
     rsx! {
         div { class: "raw",
-            Heading { title: name(),
-                span { class: "raw-place", "{PLACE}" }
-            }
+            Heading { title: name() }
             div { class: "raw-surface",
                 object {
                     class: "raw-guest",

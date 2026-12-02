@@ -30,6 +30,68 @@ pub enum PagePick {
     Marked(String),
 }
 
+/// Where a link's label says it goes: the host its address is on, and
+/// whether its words name another host (`chat.Message`: an agent's link
+/// cannot say one site and open another unseen).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkHost {
+    pub host: String,
+    /// The link's words name a host this is not.
+    pub other: bool,
+}
+
+impl LinkHost {
+    /// Where `href` goes, as its label says it, given the link's `words`;
+    /// none for an address with no host.
+    pub fn of(href: &str, words: &str) -> Option<Self> {
+        let url = url::Url::parse(href).ok()?;
+        let host = url.host_str()?.to_lowercase();
+        let other = words
+            .split_whitespace()
+            .filter_map(named_host)
+            .any(|named| !same_site(&named, &host));
+        let host = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        };
+        Some(Self { host, other })
+    }
+}
+
+/// The generic top-level domains a bare word must end in to read as a
+/// host: `lib.rs` or `README.md` are files, not Serbian or Moldovan sites.
+const BARE_TOP_LEVEL: &[&str] = &[
+    "com", "org", "net", "io", "dev", "app", "ai", "co", "gov", "edu", "info", "xyz",
+];
+
+/// The host a word of a link's text names, if it reads as one: an address
+/// with a scheme, or a bare `example.com/...` ending in a common domain.
+fn named_host(word: &str) -> Option<String> {
+    let word = word.trim_matches(|c: char| "()[]<>\"'`,;:!?.".contains(c));
+    if word.contains("://") {
+        return url::Url::parse(word)
+            .ok()?
+            .host_str()
+            .map(str::to_lowercase);
+    }
+    let host = word.split(['/', '?', '#']).next()?.to_lowercase();
+    let host = host.split(':').next()?;
+    let labels: Vec<&str> = host.split('.').collect();
+    let valid = labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    (valid && BARE_TOP_LEVEL.contains(labels.last()?)).then(|| host.to_owned())
+}
+
+/// Whether a link naming `named` that goes to `host` goes where it says:
+/// the same host, `www.` aside, or a host under it.
+fn same_site(named: &str, host: &str) -> bool {
+    let named = named.strip_prefix("www.").unwrap_or(named);
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    host == named || host.ends_with(&format!(".{named}"))
+}
+
 /// The targets of one screen and the picking among them. Cheap to copy.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Picker {
@@ -71,6 +133,8 @@ struct Label {
     /// page, in the window.
     rect: TargetRect,
     text: String,
+    /// Where a link goes.
+    host: Option<LinkHost>,
 }
 
 /// A label as it is drawn: where, what is typed of it, and the rest.
@@ -79,6 +143,8 @@ pub struct ShownLabel {
     pub rect: TargetRect,
     pub typed: String,
     pub rest: String,
+    /// Where a link goes, beside its label.
+    pub host: Option<LinkHost>,
 }
 
 /// Gives the screen calling it, and the islands under it, one picker.
@@ -137,7 +203,7 @@ impl Picker {
             };
             // The page's own, read once the key that started picking is
             // dispatched and the document is free.
-            let mut found: Vec<(Target, TargetRect)> = view
+            let mut found: Vec<(Target, TargetRect, Option<LinkHost>)> = view
                 .downcast::<NodeHandle>()
                 .and_then(|handle| {
                     let doc = handle.try_doc()?;
@@ -145,15 +211,15 @@ impl Picker {
                 })
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|(_, rect)| in_view(rect))
+                .filter(|target| in_view(&target.rect))
                 // Drawn over the view, from its corner.
-                .map(|(pick, rect)| {
+                .map(|PageTarget { pick, rect, host }| {
                     let rect = TargetRect {
                         x: rect.x - shown.origin.x as f32,
                         y: rect.y - shown.origin.y as f32,
                         ..rect
                     };
-                    (Target::Page { pick, then }, rect)
+                    (Target::Page { pick, then }, rect, host)
                 })
                 .collect();
             for island in islands {
@@ -167,13 +233,18 @@ impl Picker {
                         ..rect
                     };
                     if in_view(&placed) {
-                        found.push((Target::Island { island, index }, rect));
+                        found.push((Target::Island { island, index }, rect, None));
                     }
                 }
             }
-            let labels = labelled(found)
+            let labels = labelled(found, |(_, rect, _)| *rect)
                 .into_iter()
-                .map(|((target, rect), text)| Label { target, rect, text })
+                .map(|((target, rect, host), text)| Label {
+                    target,
+                    rect,
+                    text,
+                    host,
+                })
                 .collect::<Vec<_>>();
             let typed = match &*picking.peek() {
                 Picking::Labelling { typed } => typed.clone(),
@@ -267,6 +338,7 @@ impl Picker {
                     rect: label.rect,
                     typed: typed.clone(),
                     rest: label.text[typed.len()..].to_owned(),
+                    host: label.host.clone(),
                 })
                 .collect(),
             _ => Vec::new(),
@@ -274,10 +346,43 @@ impl Picker {
     }
 }
 
+/// A target in a screen's page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageTarget {
+    pub pick: PagePick,
+    /// Where it is in the window.
+    pub rect: TargetRect,
+    /// Where a link goes.
+    pub host: Option<LinkHost>,
+}
+
+/// A label over a target in a screen's page, where the screen draws it:
+/// a link's host beside it, in `attention` when the link's words name
+/// another host.
+#[component]
+pub fn PageLabel(label: ShownLabel) -> Element {
+    rsx! {
+        span {
+            class: "rho-page-label",
+            style: "left: {label.rect.x}px; top: {label.rect.y}px;",
+            span { class: "rho-island-label",
+                b { "{label.typed}" }
+                "{label.rest}"
+            }
+            if let Some(host) = &label.host {
+                span {
+                    class: if host.other { "rho-link-host rho-link-host-other" } else { "rho-link-host" },
+                    "{host.host}"
+                }
+            }
+        }
+    }
+}
+
 /// Every target in the page under `root`, in document order: each link,
 /// by its `href`, and each element marked [`PICK`], with where it is in
 /// the window. One with no box, folded away or hidden, is none.
-pub fn page_targets(doc: &BaseDocument, root: NodeId) -> Vec<(PagePick, TargetRect)> {
+pub fn page_targets(doc: &BaseDocument, root: NodeId) -> Vec<PageTarget> {
     let pick = LocalName::from(PICK);
     let mut found = Vec::new();
     let mut stack = vec![root];
@@ -287,30 +392,34 @@ pub fn page_targets(doc: &BaseDocument, root: NodeId) -> Vec<(PagePick, TargetRe
         };
         stack.extend(node.children.iter().rev().copied());
         let target = match node.element_data() {
-            Some(element) if element.name.local == local_name!("a") => element
-                .attr(local_name!("href"))
-                .map(|href| PagePick::Link(href.to_owned())),
+            Some(element) if element.name.local == local_name!("a") => {
+                element.attr(local_name!("href")).map(|href| {
+                    let host = LinkHost::of(href, &node.text_content());
+                    (PagePick::Link(href.to_owned()), host)
+                })
+            }
             Some(element) => element
                 .attr(pick.clone())
-                .map(|marked| PagePick::Marked(marked.to_owned())),
+                .map(|marked| (PagePick::Marked(marked.to_owned()), None)),
             None => None,
         };
-        let Some(target) = target else {
+        let Some((target, host)) = target else {
             continue;
         };
         if let Some(bounds) = doc.get_client_bounding_rect(id)
             && bounds.width > 0.0
             && bounds.height > 0.0
         {
-            found.push((
-                target,
-                TargetRect {
+            found.push(PageTarget {
+                pick: target,
+                rect: TargetRect {
                     x: bounds.x as f32,
                     y: bounds.y as f32,
                     width: bounds.width as f32,
                     height: bounds.height as f32,
                 },
-            ));
+                host,
+            });
         }
     }
     found
@@ -318,10 +427,13 @@ pub fn page_targets(doc: &BaseDocument, root: NodeId) -> Vec<(PagePick, TargetRe
 
 /// Each target with its label: a bigger target, by its area, gets a
 /// label no longer than a smaller one's.
-fn labelled<T>(found: Vec<(T, TargetRect)>) -> Vec<((T, TargetRect), String)> {
+fn labelled<T>(found: Vec<T>, rect: impl Fn(&T) -> TargetRect) -> Vec<(T, String)> {
     let weights: Vec<f64> = found
         .iter()
-        .map(|(_, rect)| f64::from(rect.width * rect.height))
+        .map(|target| {
+            let rect = rect(target);
+            f64::from(rect.width * rect.height)
+        })
         .collect();
     found.into_iter().zip(hint_labels(&weights)).collect()
 }
@@ -373,6 +485,86 @@ mod tests {
         assert_eq!(narrow(&labels, "jk"), Err(vec![]));
     }
 
+    /// A link's label names the host its address is on, and flags words
+    /// that name another host; file names and plain words name none, and a
+    /// host under the one named is where it says.
+    #[test]
+    fn a_link_label_names_its_host_and_flags_words_naming_another() {
+        let of =
+            |href: &str, words: &str| LinkHost::of(href, words).map(|host| (host.host, host.other));
+        let pull = "https://github.com/o/r/pull/1";
+        assert_eq!(
+            of(pull, "github.com/o/r/pull/1"),
+            Some(("github.com".into(), false))
+        );
+        assert_eq!(
+            of(pull, "the pull request"),
+            Some(("github.com".into(), false))
+        );
+        assert_eq!(of(pull, "src/lib.rs"), Some(("github.com".into(), false)));
+        assert_eq!(of(pull, "README.md"), Some(("github.com".into(), false)));
+        assert_eq!(
+            of(pull, "(www.github.com)."),
+            Some(("github.com".into(), false))
+        );
+        assert_eq!(
+            of("https://gist.github.com/x", "on github.com"),
+            Some(("gist.github.com".into(), false))
+        );
+        // Words that say one site over an address on another.
+        assert_eq!(
+            of("https://evil.io/github.com", "github.com"),
+            Some(("evil.io".into(), true))
+        );
+        assert_eq!(
+            of(
+                "https://paypal.com.evil.io/login",
+                "https://www.paypal.com/login"
+            ),
+            Some(("paypal.com.evil.io".into(), true))
+        );
+        assert_eq!(
+            of("https://evilgithub.com", "GitHub.com"),
+            Some(("evilgithub.com".into(), true))
+        );
+        assert_eq!(
+            of("https://gist.github.com/x", "api.github.com"),
+            Some(("gist.github.com".into(), true))
+        );
+        assert_eq!(
+            of("http://localhost:3000/x", "localhost:3000"),
+            Some(("localhost:3000".into(), false))
+        );
+        assert_eq!(of("mailto:a@b.com", "b.com"), None);
+    }
+
+    /// A link in the page carries its host and whether its words agree.
+    #[test]
+    fn a_page_link_target_carries_its_host() {
+        use blitz_dom::{Document as _, DocumentConfig};
+        use blitz_html::HtmlDocument;
+
+        let html = r#"<html><body><div id="root">
+            <a href="https://evil.io/x">see <b>github.com</b></a>
+            <a href="https://github.com/o/r">the repo</a>
+        </div></body></html>"#;
+        let mut document = HtmlDocument::from_html(html, DocumentConfig::default());
+        let mut doc = document.inner_mut();
+        doc.resolve(0.0);
+        let root = doc.query_selector("#root").unwrap().unwrap();
+        let hosts: Vec<_> = page_targets(&doc, root)
+            .into_iter()
+            .map(|target| target.host.map(|host| (host.host, host.other)))
+            .collect();
+        assert_eq!(
+            hosts,
+            [
+                Some(("evil.io".to_owned(), true)),
+                Some(("github.com".to_owned(), false))
+            ]
+        );
+    }
+
     /// The page's targets are its links and what is marked to pick, in
     /// the page's order, but none hidden; with more targets than keys, the
     /// big folded quote gets one key and the small links two.
@@ -401,11 +593,11 @@ mod tests {
             25,
             "the links and the quote, not the hidden one"
         );
-        assert_eq!(found[0].0, PagePick::Link("https://x/0".to_owned()));
-        let labels = labelled(found);
+        assert_eq!(found[0].pick, PagePick::Link("https://x/0".to_owned()));
+        let labels = labelled(found, |target| target.rect);
         let quote = labels
             .iter()
-            .find(|((pick, _), _)| *pick == PagePick::Marked("quote-m1-0".to_owned()))
+            .find(|(target, _)| target.pick == PagePick::Marked("quote-m1-0".to_owned()))
             .map(|(_, label)| label.clone())
             .unwrap();
         assert_eq!(quote.len(), 1, "the quote's label: {quote}");

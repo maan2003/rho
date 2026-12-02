@@ -419,6 +419,13 @@ mod tests {
             spelled!("quit", "exit" = 9),
             spelled!("bookmark page", "bookmark" = 9; "name"),
             spelled!("remove bookmark"; "name"),
+            spelled!(
+                "copy page address",
+                "copy url" = 9,
+                "copy link" = 8,
+                "copy address" = 9,
+                "yank url" = 6
+            ),
         ]
     }
 
@@ -620,6 +627,9 @@ mod tests {
         );
         for word in ["url", "web", "go"] {
             assert_eq!(first(&commands, word).0, "open page", "{word}");
+        }
+        for word in ["copy url", "copy link", "copy page", "yank url"] {
+            assert_eq!(first(&commands, word).0, "copy page address", "{word}");
         }
         for word in ["title", "subject", "rename"] {
             assert_eq!(first(&commands, word).0, "rename thread", "{word}");

@@ -31,7 +31,7 @@ pub use island::{
     HtmlBlock, Island, IslandHandle, IslandKey, IslandLook, IslandTarget, MockCause, MockPayload,
     Said, TargetAction, island_key, use_island,
 };
-pub use pick::{PICK, PagePick, Picker, ShownLabel, use_picker};
+pub use pick::{LinkHost, PICK, PageLabel, PagePick, Picker, ShownLabel, use_picker};
 
 /// A message rendered for the thread: its parts in order.
 #[derive(Debug, Clone, PartialEq)]

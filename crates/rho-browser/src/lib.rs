@@ -86,6 +86,33 @@ pub fn page_open_echo(error: &anyhow::Error) -> String {
 /// Where a page is, before its title: `web › …`.
 pub const PLACE: &str = "web";
 
+/// What a page's title row and the echo call it: `web › <host> · <title>`,
+/// the host its address is on first, so a page the user is logged in to
+/// always shows where it really is; `web › page` before the browser has
+/// said.
+pub fn page_heading(page: PageId) -> String {
+    heading_of(native_host::page_metadata(page).as_ref())
+}
+
+fn heading_of(metadata: Option<&PageMetadata>) -> String {
+    let host = metadata.and_then(|metadata| {
+        let url = url::Url::parse(&metadata.url).ok()?;
+        let host = url.host_str()?.to_owned();
+        Some(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        })
+    });
+    let title = metadata.and_then(page_title);
+    let named = match (host, title) {
+        (Some(host), Some(title)) => format!("{host} · {title}"),
+        (Some(host), None) => host,
+        (None, Some(title)) => title,
+        (None, None) => "page".to_owned(),
+    };
+    format!("{PLACE} › {named}")
+}
+
 /// What a page is called: its title while the browser has it, or its
 /// host, or nothing better than "page" before the browser has said.
 pub fn title(page: PageId) -> String {
@@ -508,5 +535,42 @@ mod bookmark_tests {
             Typed::Fresh(Url::parse(link).unwrap())
         );
         assert_eq!(typed_page("Nightly build", &pages), Typed::Page(pages[1].0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(url: &str, title: &str) -> PageMetadata {
+        PageMetadata {
+            title: title.to_owned(),
+            url: url.to_owned(),
+            opened_from: None,
+            bookmark: None,
+            last_accessed_ms: 0,
+        }
+    }
+
+    /// The host the address is on leads, whatever title the site gives
+    /// itself: a page titled as another site still shows where it is.
+    #[test]
+    fn a_page_is_headed_by_the_host_it_is_on_then_its_title() {
+        assert_eq!(
+            heading_of(Some(&tab(
+                "https://login.evil.example/github.com/session",
+                "Sign in to GitHub · GitHub"
+            ))),
+            "web › login.evil.example · Sign in to GitHub · GitHub"
+        );
+        assert_eq!(
+            heading_of(Some(&tab("http://localhost:8080/x", ""))),
+            "web › localhost:8080"
+        );
+        assert_eq!(
+            heading_of(Some(&tab("about:blank", "New Tab"))),
+            "web › New Tab"
+        );
+        assert_eq!(heading_of(None), "web › page");
     }
 }

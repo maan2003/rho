@@ -76,7 +76,8 @@ use rho_dealer::when::day_said;
 use rho_dealer::{Addressed as _, Marks};
 use rho_gui_content::{
     Attached, Fences, HtmlBlock, Images, Island, IslandHandle, IslandKey, MockCause, MockPayload,
-    PICK, PagePick, Part, TargetAction, island_key, render_message, use_island, use_picker,
+    PICK, PageLabel, PagePick, Part, TargetAction, island_key, render_message, use_island,
+    use_picker,
 };
 use rho_gui_editor::{Editor, Height, Ink, NormalKey, Options, TextEditor, use_editor};
 use rho_gui_frame::{
@@ -1644,12 +1645,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     }
                 }
                 for label in picker.page_labels() {
-                    span {
-                        class: "rho-island-label",
-                        style: "left: {label.rect.x}px; top: {label.rect.y}px;",
-                        b { "{label.typed}" }
-                        "{label.rest}"
-                    }
+                    PageLabel { label }
                 }
             }
         }
