@@ -187,8 +187,14 @@ impl AgentHead {
 /// One append, after it commits: what a follower needs to read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Appended {
-    Row { workset: WorksetId, pos: Wpos },
+    Row {
+        workset: WorksetId,
+        pos: Wpos,
+    },
     Mail(ChatSeq),
+    /// Peer mail ([`peer`]): the chat log did not move, but an agent has a
+    /// message to read.
+    Peer(ChatSeq),
     WorksetDeleted(WorksetId),
 }
 
@@ -399,6 +405,7 @@ impl StoreWrite for WriteTxn {
         self.init_mail_tables();
         self.init_label_tables();
         self.init_gccp_tables();
+        peer::init_peer_tables(self);
         agent_rows::init(self);
     }
 
@@ -636,11 +643,13 @@ pub mod gccp;
 pub mod labels;
 pub mod mail;
 mod migration;
+pub mod peer;
 pub use gccp::{GccpContact, GccpRead, GccpWrite};
 pub use labels::{LabelRead, LabelWrite, RunningStart};
 pub(crate) use mail::index_stops;
 pub use mail::{MailHit, MailRead, MailWrite, NewMessage, ThreadHead};
 pub(crate) use migration::labels_from_projects;
+pub use peer::{PeerRead, PeerWrite};
 
 /// Appends `event` as a host would have, for a test to write a log older
 /// builds wrote.

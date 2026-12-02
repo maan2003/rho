@@ -84,11 +84,16 @@ async def hand(agent, record: dict) -> None:
 def render(record: dict) -> str:
     """A message as an agent reads it: where it is first, so the model knows
     where to answer."""
-    head = chat.thread(chat.thread_of(record))
     sender = record["sender"]
     who = "the user" if sender == chat.USER else ("the system bot" if sender == "system" else prompt.label(sender))
     if record["voice"] == "agent":
-        return f"[message from {who}]\n{record['text']}\n\n{tools.where(head)} · message #{record['id']}"
+        # Another agent's words are in no thread; their parent is the
+        # thread the work is in, when either agent has one.
+        text = f"[message from {who}]\n{record['text']}"
+        if record["parent"] is None or (head := chat.thread(record["parent"])) is None:
+            return text
+        return f"{text}\n\n{tools.where(head)}"
+    head = chat.thread(chat.thread_of(record))
     return f"{tools.where(head)} Message from {who}:\n{record['text']}"
 
 

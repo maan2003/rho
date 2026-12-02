@@ -1,20 +1,18 @@
 //! Chat: a forest of messages, kept by each host in one log
 //! ([ARCH-agent-host](../../../agent-host/specs/ARCH-agent-host.md)).
 //!
-//! A host's chat is one log of [`ChatEvent`]s, dense from one. A message is
-//! named by the position of the `Posted` event that made it, and the thread
-//! under a message is named by the message: conversation `41` is every
-//! message whose parent is `#41`. A message with no parent is a root: a
-//! thread the user or an agent started, or, posted as one agent's words
-//! to another ([`Voice::ToAgent`]), the container of agent mail that is in
-//! no thread, which no one reads as a thread. A thread under a message
-//! below a root is a tangent. Children are derived by the fold, never
+//! A host's chat is one log of [`ChatEvent`]s. A message is named by the
+//! position of the `Posted` event that made it, and the thread under a
+//! message is named by the message: conversation `41` is every message
+//! whose parent is `#41`. A message with no parent is a root: a thread the
+//! user or an agent started. A thread under a message below a root is a
+//! tangent. Children are derived by the fold, never
 //! stored, so a move is a parent change and the subtree follows.
 //!
 //! Chat and the agents are two hierarchies that meet only here: an agent
 //! receives the user's words because it is a member of the thread they
-//! were posted in, or of a thread above it, and another agent's words
-//! because they were written to it ([`Voice::ToAgent`]). A client holds the
+//! were posted in, or of a thread above it. Another agent's words to it
+//! are the host's own and no chat ([`Voice::ToAgent`]). A client holds the
 //! whole log and folds it; the host folds the same events into its indexes
 //! in the commit that appends them.
 
@@ -22,8 +20,9 @@ use senax_encoder::{Decode, Encode, Pack, Unpack};
 
 use crate::{AgentId, ContentPart, Stop, UnixMs};
 
-/// A position in a host's chat log: dense from one, never reused. Zero is
-/// "before any event".
+/// A position in a host's chat log, from one, never reused. Zero is
+/// "before any event". The log skips the positions the host gave its
+/// agents' words to one another, which are no chat (`agents.message`).
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode, Pack, Unpack,
 )]
@@ -85,8 +84,9 @@ pub enum Voice {
     /// Shown to the user for twenty minutes from its post, then gone. It
     /// never pings and no agent receives it.
     Flash,
-    /// One agent's words to another, kept under the project. Only that
-    /// agent receives it, the user can read it, and it never pings.
+    /// One agent's words to another. A host keeps them off the log and
+    /// hands them, with this voice, only to that agent; the log holds only
+    /// the ones older hosts posted there, which clients hide.
     ToAgent(AgentId),
 }
 

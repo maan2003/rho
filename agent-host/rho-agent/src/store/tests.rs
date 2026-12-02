@@ -399,113 +399,143 @@ fn ids(messages: &[rho_agent_types::Message]) -> Vec<MessageId> {
     messages.iter().map(|message| message.id).collect()
 }
 
-/// One agent's words to another go under the pair's conversation in the
-/// thread the sender works in, reach only the addressee, and a
-/// conversation moved out of the thread no longer collects the pair's
-/// words there.
+/// One agent's words to another stay off the chat: the log, its threads
+/// and the client's stream never hold them, and only the addressee reads
+/// them, in one order with the user's words, since both take ids from the
+/// one sequence.
 #[tokio::test]
-async fn words_to_an_agent_keep_the_pairs_thread_and_only_reach_the_addressee() {
+async fn words_to_an_agent_stay_off_the_chat_and_reach_only_the_addressee() {
     let (_dir, db) = db().await;
     let (a, b, follower) = (agent(1), agent(2), agent(3));
-    let to = |from, to, text| NewMessage {
-        voice: Voice::ToAgent(to),
-        ..said(Address::Agent(from), text)
-    };
+    let words = |text: &str| vec![ContentPart::Text { text: text.into() }];
     let mut write = db.write().await;
-    let thread_a = write
+    let thread = write
         .post(UnixMs(1), None, said(Address::User, "A's thread"), None)
         .unwrap();
-    let thread_b = write
-        .post(UnixMs(2), None, said(Address::User, "B's thread"), None)
+    write.join(UnixMs(2), thread, follower).unwrap();
+    write.join(UnixMs(2), thread, b).unwrap();
+    let brief = write
+        .post_peer(UnixMs(3), a, b, Some(thread), words("brief"))
         .unwrap();
-    let topic = write
+    let user = write
         .post(
-            UnixMs(3),
-            Some(thread_a),
-            said(Address::User, "A's ongoing work"),
+            UnixMs(4),
+            Some(thread),
+            said(Address::User, "and this"),
             None,
         )
         .unwrap();
-    write.join(UnixMs(4), thread_a, follower).unwrap();
-    let first = write
-        .post_peer(UnixMs(5), Some(thread_a), to(a, b, "First brief"))
-        .unwrap();
-    let followup = write
-        .post_peer(UnixMs(6), Some(thread_a), to(a, b, "Longer brief"))
-        .unwrap();
-    let elsewhere = write
-        .post_peer(UnixMs(7), Some(thread_b), to(b, a, "Different job"))
-        .unwrap();
     let answer = write
-        .post_peer(
-            UnixMs(8),
-            Some(thread_b),
-            to(b, a, "Read your second brief"),
-        )
+        .post_peer(UnixMs(5), b, a, None, words("done"))
         .unwrap();
-    write.delete(UnixMs(9), a, first).unwrap();
-    write.reparent(UnixMs(10), first, Some(topic)).unwrap();
     let again = write
-        .post_peer(UnixMs(11), Some(thread_a), to(a, b, "Third brief"))
+        .post_peer(UnixMs(6), a, b, Some(thread), words("one more"))
         .unwrap();
-    for refused in [to(a, a, "Myself"), said(Address::Agent(a), "Nobody")] {
-        assert!(
-            write
-                .post_peer(UnixMs(12), Some(thread_a), refused)
-                .is_err()
-        );
-    }
+    assert!(write.post_peer(UnixMs(7), a, a, None, words("me")).is_err());
     write.commit();
 
-    let read = db.read();
-    assert_eq!(read.message(followup).unwrap().parent, Some(first));
-    assert_eq!(read.message(elsewhere).unwrap().parent, Some(thread_b));
-    assert_eq!(read.message(answer).unwrap().parent, Some(elsewhere));
-    assert_eq!(read.message(again).unwrap().parent, Some(thread_a));
-    assert_eq!(read.root_of(followup), Some(thread_a));
-    assert_eq!(read.recipients_of(&read.message(answer).unwrap()), [a]);
-    assert_eq!(received(&read, a, 0), [elsewhere.0.0, answer.0.0]);
-    assert_eq!(received(&read, b, 0), [followup.0.0, again.0.0]);
     assert!(
-        received(&read, follower, 0).is_empty(),
-        "a member of the thread does not hear words to another agent"
+        brief < user && user < answer && answer < again,
+        "one sequence"
     );
-}
-
-/// Words between agents in no thread go under one container, an agent's
-/// words to itself that no agent receives and that is no conversation, so
-/// every pair keeps its own conversation under it.
-#[tokio::test]
-async fn agent_mail_in_no_thread_shares_one_container() {
-    let (_dir, db) = db().await;
-    let (a, b, c) = (agent(1), agent(2), agent(3));
-    let to = |from, to, text| NewMessage {
-        voice: Voice::ToAgent(to),
-        ..said(Address::Agent(from), text)
-    };
-    let mut write = db.write().await;
-    let ab = write.post_peer(UnixMs(1), None, to(b, a, "one")).unwrap();
-    let bc = write.post_peer(UnixMs(2), None, to(c, b, "two")).unwrap();
-    let ab_again = write.post_peer(UnixMs(3), None, to(a, b, "three")).unwrap();
-    write.commit();
-
     let read = db.read();
-    let roots = read.thread_messages(None, 10);
-    let [container] = &roots[..] else {
-        panic!("one root: {roots:?}");
+    for peer in [brief, answer, again] {
+        assert_eq!(read.message(peer), None, "no chat message");
+    }
+    assert_eq!(
+        read.mail_since(ChatSeq::ZERO, 100)
+            .iter()
+            .map(|record| record.seq)
+            .collect::<Vec<_>>(),
+        [
+            thread.0,
+            ChatSeq(thread.0.0 + 1),
+            ChatSeq(thread.0.0 + 2),
+            user.0
+        ],
+        "the stream holds the thread, its two joins and the user's reply",
+    );
+    assert_eq!(ids(&read.thread_messages(None, 10)), [thread]);
+    assert_eq!(ids(&read.thread_messages(Some(thread), 10)), [user]);
+
+    assert_eq!(received(&read, b, 0), [brief.0.0, user.0.0, again.0.0]);
+    assert_eq!(received(&read, b, brief.0.0), [user.0.0, again.0.0]);
+    assert_eq!(received(&read, b, user.0.0), [again.0.0]);
+    assert_eq!(received(&read, a, 0), [answer.0.0]);
+    assert_eq!(received(&read, follower, 0), [user.0.0]);
+    let [first, ..] = &read.inbox(b, ChatSeq::ZERO)[..] else {
+        panic!("b has mail");
     };
     assert_eq!(
-        (container.from, container.voice),
-        (Address::Agent(a), Voice::ToAgent(a))
+        (first.from, first.voice, first.parent, first.revision),
+        (
+            Address::Agent(a),
+            Voice::ToAgent(b),
+            Some(thread),
+            Revision::Original
+        )
     );
-    assert!(!container.pings_user());
-    assert_eq!(read.message(ab).unwrap().parent, Some(container.id));
-    assert_eq!(read.message(bc).unwrap().parent, Some(container.id));
-    assert_eq!(read.message(ab_again).unwrap().parent, Some(ab));
-    assert!(read.recipients_of(container).is_empty());
-    assert_eq!(received(&read, a, 0), [ab.0.0]);
-    assert_eq!(received(&read, b, 0), [bc.0.0, ab_again.0.0]);
-    assert_eq!(received(&read, c, 0), Vec::<u64>::new());
+    assert_eq!(read.inbox(a, ChatSeq::ZERO)[0].parent, None);
+    assert_eq!(read.peer_message(again), read.inbox(b, user.0).pop());
+}
+
+/// Peer mail is in the host's database: a restarted host hands an agent
+/// what it had not read, after the newest message a request carried it,
+/// and its sequence goes on past it, so a later chat message takes no id
+/// a peer message has.
+#[tokio::test]
+async fn peer_mail_survives_a_restart_and_keeps_its_place_in_the_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let ws = WorksetId([1; 6]);
+    let (a, b) = (agent(1), agent(2));
+    let words = |text: &str| vec![ContentPart::Text { text: text.into() }];
+    let (read_one, unread) = {
+        let db = RhoDb::open(&path);
+        let mut write = db.write().await;
+        write.init_store_tables();
+        write.create_workset(ws, UnixMs(1), WorksetKind::Isolated, "setup()".into());
+        write
+            .append(
+                ws,
+                &at_six(Event::AgentCreated {
+                    agent: b,
+                    spec: spec("b"),
+                }),
+            )
+            .unwrap();
+        let read_one = write
+            .post_peer(UnixMs(2), a, b, None, words("read before the restart"))
+            .unwrap();
+        let unread = write
+            .post_peer(UnixMs(3), a, b, None, words("sent before the restart"))
+            .unwrap();
+        // A request carried the first; the process died before the second.
+        write.append(ws, &input(b, Some(read_one.0.0))).unwrap();
+        write.commit();
+        (read_one, unread)
+    };
+    // As a restarted host reads it.
+    let db = RhoDb::open(&path);
+    let mut write = db.write().await;
+    write.init_store_tables();
+    let later = write
+        .post(UnixMs(4), None, said(Address::User, "later"), None)
+        .unwrap();
+    write.commit();
+    assert_eq!(later.0.0, unread.0.0 + 1, "the log skips the peers' ids");
+    let read = db.read();
+    let delivered = read.agent(b).unwrap().delivered;
+    assert_eq!(delivered, read_one.0);
+    assert_eq!(
+        ids(&read.inbox(b, delivered)),
+        [unread],
+        "only what no request carried"
+    );
+    assert_eq!(
+        read.peer_message(unread).unwrap().content,
+        words("sent before the restart")
+    );
 }
 
 /// Labels fold from the log: a name that is no label becomes a plain tag
@@ -1191,15 +1221,15 @@ async fn a_flash_needs_both_its_original_deadline_and_a_newer_item_in_the_same_t
         .unwrap();
     write.join(UnixMs(4), thread, b).unwrap();
 
-    // A thread's root takes a flash; words between agents take none.
+    // A thread's root takes a flash; words between agents, in no thread,
+    // take none.
     let peer = write
         .post_peer(
             UnixMs(4),
+            a,
+            b,
             Some(root),
-            NewMessage {
-                voice: Voice::ToAgent(b),
-                ..said(Address::Agent(a), "brief")
-            },
+            said(Address::Agent(a), "brief").content,
         )
         .unwrap();
     assert!(

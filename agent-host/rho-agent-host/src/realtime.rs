@@ -141,7 +141,7 @@ where
                             told.push(thread::stopped(&error));
                         }
                     }
-                    Ok(Appended::WorksetDeleted(_)) => continue,
+                    Ok(Appended::WorksetDeleted(_) | Appended::Peer(_)) => continue,
                     Ok(Appended::Mail(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let records = services.pool.db().read().mail_since(cursor, usize::MAX);
                         if let Some(last) = records.last() {

@@ -141,7 +141,8 @@ async fn follow(
             }
             appended = feed.recv() => match appended {
                 Ok(Appended::Mail(_) | Appended::WorksetDeleted(_)) | Err(broadcast::error::RecvError::Lagged(_)) => send_work = true,
-                Ok(Appended::Row { .. }) => {}
+                // Peer mail is the host's own; no client hears of it.
+                Ok(Appended::Row { .. } | Appended::Peer(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => return,
             },
             ask = asks.recv() => match ask {

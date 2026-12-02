@@ -103,7 +103,7 @@ subtree: the nearest `Joined` or `Left` up the chain of parents decides, so
 an agent joined to a root receives the whole channel, like a bot, and a
 leave on a subthread cuts that branch. An agent's `Message` or `Flash`
 speaks to the user: it stays readable in the thread but enters no agent's
-inbox. An agent's `ToAgent` reaches only its addressee. The user's words
+inbox. The user's words
 reach every member, never the sender. The host writes the inbox rows with
 the post, so a later member can read older messages but does not receive
 them.
@@ -170,21 +170,23 @@ label index and the record of each thread's start are folded from the log in
 the same commit as the event; logs from the project era decode, and a store
 moves to labels once when it opens (`db.rs`).
 
-Direct messages between two agents on a host (`agents.message`, voice
-`ToAgent`) use the same log and inbox.
-The first message between a pair starts a tangent in the writer's own thread,
-the one it was started from or first joined, or under the host's one
-agent-mail root (an agent's message to itself, which nobody receives) when it
-has none; an answer stays in that conversation even if the agents work in
-different threads. Children and Advisors inherit their spawner's thread. Only
-the addressed agent gets the mail as tool input, even if others follow the
-thread. The user can read the thread but gets no card for it. After an
-incompatible protocol upgrade, a client replays the host's log; unsent
-mail and drafts stay in their existing tables.
+Messages between two agents on a host (`agents.message`) are the host's
+own: they stay off the mail log and no client syncs them (`store/peer.rs`).
+The user's threads hold only the user's words and agents' words to the user;
+the user reads agents' words to one another in the two agents' logs (`:log`).
+A peer message takes its id from the mail log's sequence, which leaves a gap
+there, so an agent's inbox merges the user's mail and its peers' in one order
+and its one delivered cursor (the newest message a request carried) covers
+both. Only the addressed agent receives it, as tool input, from the thread the
+writer works in, else the addressee's; children and Advisors inherit their
+spawner's thread. A rewind does not take one back. `ToAgent` posts that
+older hosts wrote in the log still decode and stream; clients hide them.
+After an incompatible protocol upgrade, a client replays the host's log;
+unsent mail and drafts stay in their existing tables.
 
 An agent talks to an agent on another harness over GCCP
-([docs/gccp.md](../../docs/gccp.md)). That is separate from local mail: none of it is in the
-mail log and no client syncs it. An agent's address is the host's iroh endpoint
+([docs/gccp.md](../../docs/gccp.md)). Like local peer mail, none of it is in the mail log
+and no client syncs it. An agent's address is the host's iroh endpoint
 id and the agent's id; every host listens over iroh, so every host speaks GCCP. Trust
 has two levels. The user approves a harness by its endpoint (`rho iroh approve
 --role gccp`). That approval is kept apart from the clients', and each lets an

@@ -25,8 +25,9 @@ class Delivery(WorksetCase):
         fake_rho.join(self.mine, self.a)
         fake_rho.post_user(self.mine, "second")
         self.third = fake_rho.post_user(self.mine, "third")
-        # `a`'s words to `b`, which is not in the thread (5).
-        fake_rho.post(self.a, self.mine, "b, look", voice="agent", to=self.b)
+        # `a`'s words to `b`, which is not in the thread (5), from the
+        # thread `a` works in; they stay off the chat.
+        fake_rho.message_agent(self.a, self.b, "b, look")
         # The log already holds the first two as inputs to `a`.
         state.inputs += [(self.a, "Fix it", "user", 2), (self.a, "second", "user", 3)]
 
@@ -42,7 +43,7 @@ class Delivery(WorksetCase):
         ])
         wait_for(lambda: self.inputs(self.b), "delivery to b")
         self.assertEqual(self.inputs(self.b), [
-            (f"{from_agent(f'eng-{self.a}', 'b, look')}\n\n{header(2, 'rho', 'Fix it')} · message #5", "tool", 5),
+            (f"{from_agent(f'eng-{self.a}', 'b, look')}\n\n{header(1, 'rho')}", "tool", 5),
         ])
 
     def test_a_thread_name_stays_one_line_that_cannot_close_its_header(self):
@@ -94,14 +95,14 @@ class Delivery(WorksetCase):
         self.assertIsNone(error)
         new = output.strip()
         wait_for(lambda: self.inputs(new), "the brief")
-        brief = self.state.messages[-1]
+        brief = self.state.peer[-1]
         self.assertEqual(
             (brief["parent"], brief["sender"], brief["voice"], brief["to"]),
             (self.rho, self.a, "agent", new),
         )
+        self.assertNotIn(brief["id"], [m["id"] for m in self.state.messages])
         [(text, role, message)] = self.inputs(new)
-        self.assertTrue(text.startswith(from_agent(f"eng-{self.a}", "go")))
-        self.assertTrue(text.endswith(f"· message #{brief['id']}"))
+        self.assertEqual(text, f"{from_agent(f'eng-{self.a}', 'go')}\n\n{header(self.rho, 'rho')}")
         self.assertEqual((role, message), ("tool", brief["id"]))
         self.assertNotIn((brief["id"], new), self.state.members)
 

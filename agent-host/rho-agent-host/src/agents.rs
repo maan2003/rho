@@ -292,7 +292,7 @@ fn agent_entry(agent: AgentId, head: &AgentHead) -> AgentEntry {
 /// directory says.
 fn directory_change(db: &RhoDb, appended: Appended) -> Option<ServerFrame> {
     match appended {
-        Appended::Mail(_) => None,
+        Appended::Mail(_) | Appended::Peer(_) => None,
         Appended::WorksetDeleted(workset) => Some(ServerFrame::WorksetDeleted { workset }),
         Appended::Row { workset, pos } => {
             let read = db.read();

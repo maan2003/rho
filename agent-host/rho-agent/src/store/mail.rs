@@ -1,17 +1,18 @@
-//! The host's chat ([`rho_agent_types::ChatEvent`]): one log, dense from
-//! one, and the indexes folded from it in the commit of every append.
+//! The host's chat ([`rho_agent_types::ChatEvent`]): one log, and the
+//! indexes folded from it in the commit of every append. Its sequence
+//! skips the ids peer mail took ([`super::peer`]).
 //!
-//! The log holds a forest of messages. A root is a thread, or, posted as
-//! an agent's words to itself, the container of agent mail in no thread
-//! (`AGENT_MAIL_NAME`). Each message keeps its parent now
+//! The log holds a forest of messages. A root is a thread, or, in logs
+//! older hosts wrote, an agent's words to itself: the container of agent
+//! mail in no thread (`AGENT_MAIL_NAME`). Each message keeps its parent now
 //! (`PARENT`) and each parent its children (`CHILDREN`), so a thread is
 //! read as a range and a move rewrites two rows. Membership is explicit per
 //! thread (`MEMBERS`) and read up the chain of parents: the nearest
 //! record for an agent decides, so a join on a root is a bot in a channel
 //! and a leave on a subthread cuts that branch. An agent's words to the
 //! user are readable in their thread but never delivered to agents. The
-//! user's words and one agent's words to another go to their recipients'
-//! inboxes when written, so delivery reads only its own inbox.
+//! user's words go to their recipients' inboxes when written, so delivery
+//! reads only its own inbox, and peer mail's beside it.
 
 use redb::TableDefinition;
 use rho_agent_types::{
@@ -249,7 +250,8 @@ impl MailRead for ReadTxn {
             .range((agent, after.0 + 1)..=(agent, u64::MAX))
             .map(|(key, _)| key.value().1)
             .collect();
-        seqs.into_iter()
+        let mut messages: Vec<Message> = seqs
+            .into_iter()
             .map(|seq| {
                 self.message(MessageId(ChatSeq(seq)))
                     .expect("an inbox names a message")
@@ -260,7 +262,11 @@ impl MailRead for ReadTxn {
                     // words to the user.
                     && !user_facing(message.from, message.voice)
             })
-            .collect()
+            .collect();
+        // The user's words and the agent's peers', in the order written.
+        messages.extend(super::peer::peer_inbox(self, agent, after));
+        messages.sort_by_key(|message| message.id);
+        messages
     }
 
     fn recipients_of(&self, message: &Message) -> Vec<AgentId> {
@@ -520,15 +526,6 @@ pub trait MailWrite {
     /// posted: a swarm's agent a label joined, or the agent a retry started.
     /// Its words and position do not change.
     fn deliver(&mut self, agent: AgentId, message: MessageId);
-    /// One agent's words to another, in `thread`, or in none under the
-    /// agent-mail container. Their first message is the anchor; later
-    /// messages between the same pair there go under it.
-    fn post_peer(
-        &mut self,
-        at: UnixMs,
-        thread: Option<MessageId>,
-        message: NewMessage,
-    ) -> anyhow::Result<MessageId>;
     /// The agent's live message in this thread since the user's last one.
     fn live_project_mail(&mut self, thread: MessageId, agent: AgentId) -> Option<MessageId>;
     fn mail_version(&mut self, mail: MessageId) -> Option<ChatSeq>;
@@ -609,12 +606,16 @@ pub trait MailWrite {
     fn index_mail_event(&mut self, seq: ChatSeq, event: &ChatEvent);
 }
 
-fn next_seq(write: &mut WriteTxn) -> ChatSeq {
-    write
+/// The id the next event or message takes: past the log's newest and
+/// past every agent's word to another ([`super::peer`]), which share it.
+pub(super) fn next_seq(write: &mut WriteTxn) -> ChatSeq {
+    let logged = write
         .open_table(MAIL_LOG)
         .iter()
         .next_back()
-        .map_or(ChatSeq(1), |(key, _)| ChatSeq(key.value()).next())
+        .map(|(key, _)| key.value());
+    let last = logged.max(super::peer::last_seq(write));
+    last.map_or(ChatSeq(1), |last| ChatSeq(last).next())
 }
 
 pub(super) fn append(write: &mut WriteTxn, at: UnixMs, event: ChatEvent) -> ChatSeq {
@@ -1086,42 +1087,6 @@ impl MailWrite for WriteTxn {
         self.open_table(INBOX).insert((agent, message.0.0), ());
         // The sequence did not move, but the workset can read new inbox mail.
         tell(self, Appended::Mail(message.0));
-    }
-
-    fn post_peer(
-        &mut self,
-        at: UnixMs,
-        thread: Option<MessageId>,
-        message: NewMessage,
-    ) -> anyhow::Result<MessageId> {
-        let pair = peer_pair(message.from, message.voice)
-            .ok_or_else(|| anyhow::anyhow!("a word to an agent needs two different agents"))?;
-        // Agents in no thread (from the CLI, say) still keep their words,
-        // together under one container rather than each a thread.
-        let scope = match thread {
-            Some(thread) => thread,
-            None => agent_mail_container(self, at, pair[0])?,
-        };
-        let children: Vec<_> = self
-            .open_table(CHILDREN)
-            .range((scope.0.0, 0)..=(scope.0.0, u64::MAX))
-            .map(|(key, _)| key.value().1)
-            .collect();
-        // Read original postings so a deleted first mail still identifies
-        // its conversation. Moves change which thread it is in.
-        let conversation = children
-            .into_iter()
-            .map(|id| MessageId(ChatSeq(id)))
-            .find(|id| direct_pair_at(self, *id) == Some(pair));
-        let id = self.post(at, Some(conversation.unwrap_or(scope)), message, None)?;
-        if conversation.is_none() {
-            self.name(
-                at,
-                id,
-                format!("{} ↔ {}", pair[0].encoded(), pair[1].encoded()),
-            )?;
-        }
-        Ok(id)
     }
 
     fn live_project_mail(&mut self, thread: MessageId, agent: AgentId) -> Option<MessageId> {

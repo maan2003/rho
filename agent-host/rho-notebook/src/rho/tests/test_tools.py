@@ -60,18 +60,19 @@ class Tools(WorksetCase):
             "runtime": native("terra", "xhigh"),
             "props": {"name": "fix-it", "preset": "child", "parent": self.root, "cwd": work},
         })
-        brief = self.state.messages[-1]
+        # The brief stays off the chat; neither agent has a thread.
+        [brief] = self.state.peer
         self.assertEqual(
-            (brief["sender"], brief["voice"], brief["to"], brief["_to"], brief["text"]),
-            (self.root, "agent", child, {child}, "Fix it."),
+            (brief["sender"], brief["voice"], brief["to"], brief["_to"], brief["text"], brief["parent"]),
+            (self.root, "agent", child, {child}, "Fix it.", None),
         )
-        self.assertEqual(self.state.messages[0]["text"], "Agent mail")
+        self.assertEqual(self.state.messages, [])
         self.assertEqual(reply, f'Spawned agent eng-{child} for task "fix-it". It is working now; its results will arrive as messages. It works in {work}. Follow up with agents.message(agent_id=\'eng-{child}\', message=text).')
         self.assertEqual(printed, reply + "\n")
         self.assertEqual(asyncio.run(_await(reply)), reply)
         # The child holds its brief.
         wait_for(lambda: any(row[0] == child for row in self.state.inputs), 'the brief arrived')
-        self.assertEqual([a for a, *_ in self.state.inputs], [child])
+        self.assertEqual(self.state.inputs, [(child, f"[message from eng-{self.root}]\nFix it.", "tool", brief["id"])])
         with self.assertRaisesRegex(ValueError, "absolute"):
             ns["agents"].spawn_new_engineer(task_name="x", prompt="p", workdir="relative")
         with self.assertRaisesRegex(ValueError, "not a directory"):
@@ -107,7 +108,7 @@ class Tools(WorksetCase):
             "runtime": native("sol", "xhigh"),
             "props": {"name": "advisor", "preset": "advisor", "parent": self.root, "cwd": self.tmp},
         })
-        self.assertEqual((self.state.messages[-1]["voice"], self.state.messages[-1]["to"]), ("agent", adv))
+        self.assertEqual((self.state.peer[-1]["voice"], self.state.peer[-1]["to"]), ("agent", adv))
         self.assertEqual(reply, f"Advisor adv-{adv} is considering the question. Its answer will arrive as a message.")
 
     def test_spawn_user_owned_engineer(self):
@@ -215,8 +216,9 @@ class Tools(WorksetCase):
         ns, _ = self.notebook(advisor)
         result = ns["agents"].message(agent_id=self.root, message="Look at the boundary.")
         self.assertIn("Sent to eng-", asyncio.run(_await(result)))
-        record = self.state.messages[-1]
+        [record] = self.state.peer
         self.assertEqual((record["voice"], record["to"], record["_to"]), ("agent", self.root, {self.root}))
+        self.assertEqual(self.state.messages, [])
 
     def test_send_propagates_the_hosts_edit_instruction_without_posting(self):
         ns, _ = self.notebook(self.root)
@@ -299,7 +301,7 @@ class Tools(WorksetCase):
         with self.assertRaisesRegex(ValueError, "whose role prefix differs"):
             ns["agents"].message(agent_id="adv-farthes", message="Wrong role.")
         run(lambda: ns["agents"].message(agent_id="eng-farthes", message="From another workset."))
-        self.assertEqual(self.state.messages[-1]["to"], "farthest")
+        self.assertEqual(self.state.peer[-1]["to"], "farthest")
 
     def test_an_agent_on_another_host_is_reached_only_once_its_host_is_approved_and_it_is_accepted(self):
         ns, _ = self.notebook(self.root)
@@ -476,11 +478,11 @@ class Tools(WorksetCase):
         [child] = [id for id in self.state.agents if id != self.root]
         rho._hook("on_turn_end", child, {"reason": "end_turn", "error": None}, timeout=5)
         rho._hook("on_turn_end", self.root, {"reason": "failed", "error": "boom"}, timeout=5)
-        self.assertEqual(self.state.messages[-1]["to"], child)
+        self.assertEqual(self.state.peer[-1]["to"], child)
         rho._hook("on_turn_end", child, {"reason": "failed", "error": "quota"}, timeout=5)
-        failed = self.state.messages[-1]
+        failed = self.state.peer[-1]
         self.assertEqual((failed["sender"], failed["voice"], failed["to"], failed["text"]), (child, "agent", self.root, "Agent hit an error and stopped: quota"))
-        self.assertEqual(failed["parent"], self.state.messages[-2]["id"])
+        self.assertEqual(self.state.messages, [])
 
 
 async def _await(reply):

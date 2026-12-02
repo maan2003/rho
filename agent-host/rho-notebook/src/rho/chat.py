@@ -36,7 +36,8 @@ def send_chat(sender, text, kind, *, thread) -> Sent:
 
 
 def message_agent(sender, to, text) -> Sent:
-    """`sender`'s words to agent `to`, kept in the sender's own thread."""
+    """`sender`'s words to agent `to`. The host keeps them off the chat:
+    `to` receives them, and each agent's log shows them."""
     if sender == to:
         raise ValueError("cannot message yourself")
     return Sent(_rho.message_agent(sender, to, str(text).strip()))

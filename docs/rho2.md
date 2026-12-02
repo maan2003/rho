@@ -214,8 +214,8 @@ hold are Linked Specs beside the code (`agent-host/specs`,
   each bound by its host to a repository, a directory, a swarm or
   nothing; the host starts a thread's work from its labels and
   directives, and moved each project to a label once. Mail between two
-  agents is a tangent in the writer's own thread, or under the host's
-  agent-mail root.
+  agents is the host's own since 2026-12-02: off the chat, read in the
+  agents' `:log`.
 - Starting an agent goes through the agents system's rows on a thread
   surface, from the palette: `start agent here` from the message under
   the point, `send and start agent` from a draft; where (`new on`,

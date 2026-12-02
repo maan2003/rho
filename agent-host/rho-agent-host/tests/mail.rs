@@ -1211,8 +1211,6 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
     let leader = started_agent(paths, work).await?;
 
     let mut history = HostChat::default();
-    let mut brief = None;
-    let mut peer = None;
     let ask = loop {
         if let ServerFrame::Messages { records } = read_frame(&mut stream).await? {
             let mut ask = None;
@@ -1221,41 +1219,18 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
                 let Some(mail) = rho_agent_types::Message::from_record(&record) else {
                     continue;
                 };
-                match mail.text().as_str() {
-                    "MAIL-RIG-CHILD-BRIEF" => {
-                        // Peer mail goes in the writer's own thread.
-                        assert_eq!(mail.parent, Some(work));
-                        assert_eq!(mail.from, Address::Agent(leader));
-                        let Voice::ToAgent(child) = mail.voice else {
-                            anyhow::bail!("the brief is not to the child")
-                        };
-                        brief = Some((mail.id, child));
-                    }
-                    "MAIL-RIG-PEER-RESULT" => {
-                        let (brief, child) = brief.context("child sent before brief")?;
-                        assert_eq!(mail.parent, Some(brief));
-                        assert_eq!(mail.from, Address::Agent(child));
-                        assert_eq!(mail.voice, Voice::ToAgent(leader));
-                        let claims = cards::claims(
-                            &cards::Host {
-                                endpoint: host,
-                                chat: &history,
-                                name: "local",
-                                names: &rho_chat::names::LabelNames::default(),
-                            },
-                            &rho_dealer::Marks::default(),
-                            [],
-                        );
-                        assert!(claims.is_empty(), "a message to an agent made a card");
-                        peer = Some(mail.id);
-                    }
-                    "Can I use the test clock?" => {
-                        assert_eq!(mail.parent, Some(work));
-                        assert_eq!(mail.from, Address::Agent(leader));
-                        assert!(mail.pings_user());
-                        ask = Some(mail.id);
-                    }
-                    _ => {}
+                // Agents' words to one another are the host's own.
+                anyhow::ensure!(
+                    !matches!(mail.voice, Voice::ToAgent(_))
+                        && !mail.text().starts_with("MAIL-RIG-CHILD-BRIEF")
+                        && !mail.text().starts_with("MAIL-RIG-PEER-RESULT"),
+                    "peer mail reached the client: {mail:?}"
+                );
+                if mail.text() == "Can I use the test clock?" {
+                    assert_eq!(mail.parent, Some(work));
+                    assert_eq!(mail.from, Address::Agent(leader));
+                    assert!(mail.pings_user());
+                    ask = Some(mail.id);
                 }
             }
             if let Some(ask) = ask {
@@ -1263,6 +1238,17 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
             }
         }
     };
+    let claims = cards::claims(
+        &cards::Host {
+            endpoint: host,
+            chat: &history,
+            name: "local",
+            names: &rho_chat::names::LabelNames::default(),
+        },
+        &rho_dealer::Marks::default(),
+        [],
+    );
+    assert_eq!(claims.len(), 1, "only the ask is a card: {claims:?}");
 
     let answer = call(
         paths,
@@ -1291,9 +1277,17 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
         ask
     );
 
-    let peer = peer.context("parent sent an ask before receiving the child mail")?;
-    let brief = brief.unwrap().0;
-    let peer_delay = carried_after(paths, leader, peer, Role::Tool, "[message from eng-").await?;
+    // The child's answer reached the leader as tool input, framed and
+    // headed with the thread the leader works in.
+    let peer = peer_input(paths, leader, "MAIL-RIG-PEER-RESULT").await?;
+    let peer_delay = carried_after(
+        paths,
+        leader,
+        peer,
+        Role::Tool,
+        &format!("]\nMAIL-RIG-PEER-RESULT\n\n[#{} ", work.0.0),
+    )
+    .await?;
     let user_delay =
         carried_after(paths, leader, answer, Role::User, "MAIL-RIG-USER-ANSWER").await?;
     assert!(
@@ -1354,9 +1348,34 @@ async fn run_peer_chain(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Str
     })
     .await?;
     Ok(format!(
-        "one record: brief #{}, peer reply #{} ({}ms, no card), user ask #{}, user answer #{} ({}ms)",
-        brief.0.0, peer.0.0, peer_delay, ask.0.0, answer.0.0, user_delay
+        "off the chat: peer reply #{} ({}ms, no card); user ask #{}, user answer #{} ({}ms)",
+        peer.0.0, peer_delay, ask.0.0, answer.0.0, user_delay
     ))
+}
+
+/// The message id of the input in `agent`'s log whose text holds `text`,
+/// once a request carried it.
+async fn peer_input(paths: &RuntimePaths, agent: AgentId, text: &str) -> anyhow::Result<MessageId> {
+    loop {
+        let log = call(
+            paths,
+            AgentLog {
+                agent,
+                from: Wpos(0),
+            },
+        )
+        .await?;
+        for (_, row) in log.rows {
+            if let LogEvent::Request { inputs, .. } = row
+                && let Some(input) = inputs.into_iter().find(|input| {
+                    input.text.starts_with("[message from eng-") && input.text.contains(text)
+                })
+            {
+                return input.message.context("peer mail carries its id");
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 async fn carried_after(

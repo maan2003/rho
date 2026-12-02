@@ -19,6 +19,7 @@ class State:
         self.elsewhere = set()  # agents of the host's other worksets
         self.events = 0  # the chat log's newest seq
         self.messages = []  # MessageRecord, in order, with `_to`: who receives it
+        self.peer = []  # agents' words to one another, off the chat log
         self.labels = {}  # root -> the labels it carries
         self.send_error = None
         self.members = {}  # (thread, agent) -> joined (True) or left
@@ -203,27 +204,20 @@ def _members_under(parent):
     return [agent for agent, joined in decided.items() if joined]
 
 
-def _post(sender, parent, text, voice="message", to=None, retry_of=None):
+def _post(sender, parent, text, voice="message", retry_of=None):
     """With the lock held. Who receives a message is fixed when it is
     posted, as the host's inbox index fixes it: the user's message reaches
-    the members, one agent's words to another reach that agent, and the
-    agent's words to the user reach no agent."""
+    the members, and an agent's words to the user reach no agent."""
     if parent is not None and _message(parent) is None:
         raise ValueError(f"no message {parent}")
     if not text.strip():
         raise ValueError("a message needs text")
-    assert voice in ("message", "flash", "agent"), voice
-    assert (voice == "agent") == (to is not None), (voice, to)
-    if sender == "user":
-        receivers = [agent for agent in _members_under(parent)]
-    elif voice == "agent":
-        receivers = [to] if to != sender else []
-    else:
-        receivers = []
+    assert voice in ("message", "flash"), voice
+    receivers = _members_under(parent) if sender == "user" else []
     id = _event()
     STATE.messages.append({
         "id": id, "at": 0, "parent": parent, "retry_of": retry_of, "sender": sender,
-        "voice": voice, "to": to, "text": text, "edited": False, "deleted": False,
+        "voice": voice, "to": None, "text": text, "edited": False, "deleted": False,
         "_to": set(receivers),
     })
     return id
@@ -233,11 +227,11 @@ def _public(message):
     return {key: value for key, value in copy.deepcopy(message).items() if not key.startswith("_")}
 
 
-def post(sender, parent, text, *, voice="message", to=None):
+def post(sender, parent, text, *, voice="message"):
     with STATE.lock:
         if sender not in STATE.agents:
             raise ValueError(f"{sender} is not an agent of this workset")
-        return _post(sender, parent, text, voice, to)
+        return _post(sender, parent, text, voice)
 
 
 def send_chat(sender, thread, text, kind):
@@ -257,10 +251,23 @@ def _root_of(id):
     return record["id"] if record else None
 
 
+def _own_thread(agent):
+    """With the lock held. The thread an agent works in, or the agent that
+    started it's, as the host finds it."""
+    who = agent
+    while who in STATE.agents:
+        props = STATE.agents[who]["props"]
+        if props.get("origin"):
+            return _root_of(int(props["origin"].split(":")[1]))
+        if joined := next((thread for thread, name in STATE.members if name == who), None):
+            return _root_of(joined)
+        who = props.get("parent") or props.get("started_by")
+    return None
+
+
 def message_agent(sender, to, text):
-    """As the host keeps it: in the thread of the sender, or of the agent
-    that started it, in the pair's conversation; in none, under the
-    agent-mail root, an agent's words to itself."""
+    """As the host keeps it: off the chat, received by `to` alone, from the
+    thread of the sender, or else of the receiver, if either has one."""
     with STATE.lock:
         if sender not in STATE.agents:
             raise ValueError(f"{sender} is not an agent of this workset")
@@ -268,27 +275,14 @@ def message_agent(sender, to, text):
             raise ValueError("agent was deleted or does not exist")
         if sender == to:
             raise ValueError("an agent does not message itself")
-        who, thread = sender, None
-        while who in STATE.agents:
-            props = STATE.agents[who]["props"]
-            if props.get("origin"):
-                thread = _root_of(int(props["origin"].split(":")[1]))
-            elif joined := next((thread for thread, name in STATE.members if name == who), None):
-                thread = _root_of(joined)
-            if thread:
-                break
-            who = props.get("parent") or props.get("started_by")
-        if thread is None:
-            thread = next((m["id"] for m in STATE.messages
-                if m["parent"] is None and m["voice"] == "agent" and m["sender"] == m["to"]), None)
-            if thread is None:
-                thread = _post(sender, None, "Agent mail", "agent", sender)
-        pair = {sender, to}
-        conversation = next((m["id"] for m in STATE.messages
-            if m["parent"] == thread and m["voice"] == "agent" and {m["sender"], m["to"]} == pair), None)
-        id = _post(sender, conversation or thread, text, "agent", to)
-        if conversation is None:
-            STATE.names[id] = " ↔ ".join(sorted(pair))
+        if not text.strip():
+            raise ValueError("a message needs text")
+        id = _event()
+        STATE.peer.append({
+            "id": id, "at": 0, "parent": _own_thread(sender) or _own_thread(to), "retry_of": None,
+            "sender": sender, "voice": "agent", "to": to, "text": text, "edited": False,
+            "deleted": False, "_to": {to},
+        })
         return id
 
 
@@ -449,7 +443,10 @@ def post_user(parent, text):
 async def inbox(agent, after):
     while True:
         with STATE.lock:
-            found = [_public(m) for m in STATE.messages if m["id"] > after and agent in m["_to"]]
+            found = sorted(
+                (_public(m) for m in [*STATE.messages, *STATE.peer] if m["id"] > after and agent in m["_to"]),
+                key=lambda m: m["id"],
+            )
         if found:
             return found
         await asyncio.sleep(0.005)

@@ -16,8 +16,8 @@ use super::AgentPool;
 use crate::ipc::protocol::Control;
 use crate::record::{Event, Record};
 use crate::store::{
-    LabelRead as _, LastTurn, MailRead as _, MailWrite as _, NewMessage, StoreRead as _,
-    StoreWrite as _, TurnEnd,
+    LabelRead as _, LastTurn, MailRead as _, MailWrite as _, NewMessage, PeerRead as _,
+    PeerWrite as _, StoreRead as _, StoreWrite as _, TurnEnd,
 };
 use crate::{InferenceState, RuntimeState};
 
@@ -270,9 +270,10 @@ impl AgentPool {
         Ok(id)
     }
 
-    /// One agent's words to another, in the sender's own thread or, in
-    /// none, under the agent-mail container; the user can read them there
-    /// and is never dealt them.
+    /// One agent's words to another: host-only peer mail, delivered to
+    /// `to` as a tool input and never posted to the chat log, so no client
+    /// sees it. It reads as from the sender's own thread, else the
+    /// receiver's, so the receiver knows where the work is.
     pub(super) async fn message_agent(
         self: &Arc<Self>,
         workset: WorksetId,
@@ -281,23 +282,17 @@ impl AgentPool {
         content: Vec<ContentPart>,
     ) -> anyhow::Result<MessageId> {
         self.own_agent(workset, sender)?;
-        self.workset_of(to)?;
+        let target = self.workset_of(to)?;
         anyhow::ensure!(sender != to, "cannot message yourself");
-        let thread = self.own_thread(sender);
+        let thread = self.own_thread(sender).or_else(|| self.own_thread(to));
         let mut write = self.db.write().await;
-        let at = UnixMs::now();
-        let id = write.post_peer(
-            at,
-            thread,
-            NewMessage {
-                from: Address::Agent(sender),
-                voice: Voice::ToAgent(to),
-                content,
-            },
-        )?;
-        record_agent_post(&mut write, workset, at, sender, id)?;
+        let id = write.post_peer(UnixMs::now(), sender, to, thread, content)?;
         write.commit();
-        self.wake_receivers(id, Some(workset));
+        // The sender's own process delivers it already; another workset's
+        // policy needs its process started.
+        if target != workset {
+            self.wake_workset(target);
+        }
         Ok(id)
     }
 
@@ -634,13 +629,17 @@ fn is_working(doing: Doing, now: UnixMs) -> bool {
 }
 
 /// The thread `agent` works in now: that of the newest message a request
-/// carried to it, else of its origin, else the first it joined.
+/// carried to it, or the one a peer's message came from, else of its
+/// origin, else the first it joined.
 pub(super) fn thread_for(read: &rho_db::ReadTxn, agent: AgentId) -> Option<MessageId> {
     let head = read.agent(agent)?;
-    read.message(MessageId(head.delivered))
-        .or_else(|| origin(read, agent))
-        .map(|mail| read.mail_thread(&mail))
-        .or_else(|| read.first_thread(agent))
+    let delivered = MessageId(head.delivered);
+    match read.message(delivered) {
+        Some(mail) => Some(read.mail_thread(&mail)),
+        None => read.peer_message(delivered).and_then(|mail| mail.parent),
+    }
+    .or_else(|| origin(read, agent).map(|mail| read.mail_thread(&mail)))
+    .or_else(|| read.first_thread(agent))
 }
 
 fn origin(read: &rho_db::ReadTxn, agent: AgentId) -> Option<Message> {

@@ -1787,7 +1787,7 @@ impl AgentPool {
             loop {
                 tokio::select! {
                     appended = feed.recv() => match appended {
-                        Ok(crate::store::Appended::Mail(_))
+                        Ok(crate::store::Appended::Mail(_) | crate::store::Appended::Peer(_))
                         | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                         Ok(_) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return Vec::new(),
