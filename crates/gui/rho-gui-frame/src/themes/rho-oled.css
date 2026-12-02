@@ -20,6 +20,10 @@
   --prompt-edge: #20211e;
   --prompt-edge-top: #2a2b27;
   --code-surface: #10110e;
+  --focus-wash: #0a0d0b;
+  --focus-wash-mine: #081210;
+  --draft-rail-empty: rgba(119, 115, 71, 0.42);
+  --column-pip-idle: rgba(170, 161, 95, 0.42);
   /* The terminal's: its own foreground and background, and the sixteen ANSI colours. */
   --terminal-foreground: #c2bdad;
   --terminal-background: #000000;

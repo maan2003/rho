@@ -47,6 +47,15 @@ impl ThreadKey {
     pub(crate) fn is_local(self) -> bool {
         matches!(self, Self::Local(_))
     }
+
+    /// What an empty draft says it is for: a reply to a host's thread, the
+    /// first words of one not sent yet, or an entry of a `🔒` one.
+    pub(crate) fn placeholder(self) -> &'static str {
+        match self {
+            Self::Remote(_) => "Reply…",
+            Self::Unsent(_) | Self::Local(_) => "Write…",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -68,6 +77,21 @@ mod tests {
         ] {
             assert_eq!(ThreadKey::from_address(&key.address()), Some(key));
         }
+    }
+
+    #[test]
+    fn an_empty_draft_says_what_it_is_for() {
+        let remote = ThreadId {
+            host: rho_agent_types::EndpointId([3; 32]),
+            message: rho_agent_types::MessageId(rho_agent_types::ChatSeq(9)),
+        };
+        let placeholders = [
+            ThreadKey::Remote(remote),
+            ThreadKey::Unsent(UnsentId(42)),
+            ThreadKey::Local(LocalThreadId(uuid::Uuid::from_u128(7))),
+        ]
+        .map(ThreadKey::placeholder);
+        assert_eq!(placeholders, ["Reply…", "Write…", "Write…"]);
         assert_eq!(ThreadKey::from_address(&Address::new("desk", "")), None);
     }
 }

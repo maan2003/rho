@@ -261,14 +261,11 @@ impl TextEditor {
         self.core.read().borrow().editor.text()
     }
 
-    /// The first line, with its line break: empty only when the whole
-    /// text is. Reading it subscribes to the text's changes.
-    pub fn first_line(&self) -> String {
+    /// Whether the text holds nothing, not even a line break. Reading it
+    /// subscribes to the text's changes.
+    pub fn is_empty(&self) -> bool {
         let _ = (self.version)();
-        let core = self.core.read();
-        let core = core.borrow();
-        let first = core.editor.rope().lines_raw(..).next();
-        first.unwrap_or_default().into_owned()
+        self.core.read().borrow().editor.rope().len() == 0
     }
 
     /// Bumps on every change of the text, and of which of it was pasted
@@ -836,25 +833,24 @@ mod tests {
         rsx! {}
     }
 
-    /// The first line keeps its break, so it is empty only when the text
-    /// is; the same text set again is no change.
+    /// A text of a line break alone is not empty; the same text set again
+    /// is no change.
     #[test]
-    fn the_first_line_and_an_unchanged_text() {
+    fn an_empty_text_and_an_unchanged_one() {
         let mut dom = VirtualDom::new(window);
         dom.rebuild_in_place();
         let mut editor: TextEditor = dom.in_scope(ScopeId::APP, consume_context);
         dom.in_runtime(|| {
-            assert_eq!(editor.first_line(), "title\n");
+            assert!(!editor.is_empty());
             let version = editor.version();
             editor.set_text("title\nbody");
             assert_eq!(editor.version(), version, "the same text is no change");
             editor.set_text("\nbody");
             assert_eq!(editor.version(), version + 1);
-            assert_eq!(editor.first_line(), "\n");
-            editor.set_text("one line");
-            assert_eq!(editor.first_line(), "one line");
+            editor.set_text("\n");
+            assert!(!editor.is_empty());
             editor.set_text("");
-            assert_eq!(editor.first_line(), "");
+            assert!(editor.is_empty());
         });
     }
 

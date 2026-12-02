@@ -1513,7 +1513,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Read apart, so typing draws the thread again only when the draft
     // turns empty or stops being so, and scrolling only when the view's
     // height changes.
-    let draft_empty = use_memo(move || editor.first_line().is_empty());
+    let draft_empty = use_memo(move || editor.is_empty());
     let viewed = use_memo(move || window.viewed_height());
     // Its name, read apart: mail that moves only its messages draws the
     // window's items again, not the thread around them.
@@ -1548,8 +1548,7 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
     // Writing in the draft, not in a refused reply written again.
     let typing = (here.mode)() == Mode::Insert && rewrite.editing.read().is_none();
     let tagged = tagged.read().clone();
-    // An empty draft has no words for the user's bar to mark: its point
-    // alone shows it, where the keys are on it.
+    // An empty draft shows a faint rail and says what it is for.
     let empty = draft_empty();
     let draft_class = match (typing, on_draft) {
         (true, _) => "draft here",
@@ -1573,11 +1572,16 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             // heading (`design.Draft`, stuck).
             div { class: if stuck { "canopy stuck" } else { "canopy" },
                 div { class: "sheet",
-                    Editor {
-                        editor,
-                        // In `NOR` it shows where the point is on the draft.
-                        caret: typing || on_draft,
-                        class: draft_class,
+                    div { class: "written",
+                        Editor {
+                            editor,
+                            // In `NOR` it shows where the point is on the draft.
+                            caret: typing || on_draft,
+                            class: draft_class,
+                        }
+                        if empty {
+                            div { class: "placeholder", {which.placeholder()} }
+                        }
                     }
                     if !attached.read().is_empty() {
                         div { class: "attached",

@@ -9,8 +9,9 @@ use dioxus_native::{DioxusDocument, DocumentConfig};
 use rho_gui_frame::Theme;
 
 /// A thread's sheet as `Thread` draws it, with the class `chat-thread`
-/// adds while the draft is written in.
-fn thread(typing: bool, viewed: &'static str) -> Element {
+/// adds while the draft is written in, and its first two messages
+/// `focused` or not.
+fn thread(typing: bool, viewed: &'static str, focused: bool) -> Element {
     let sheets = format!(
         "{}{}{}{}",
         Theme::OkSolarP3.tokens(),
@@ -27,7 +28,12 @@ fn thread(typing: bool, viewed: &'static str) -> Element {
             div { class: if typing { "chat-thread typing" } else { "chat-thread" },
                 div { class: "canopy",
                     div { class: "sheet",
-                        div { id: "empty", class: "draft empty" }
+                        div { class: "written",
+                            div { id: "empty", class: "draft empty" }
+                            div { id: "placeholder", class: "placeholder", "Reply…" }
+                        }
+                        div { id: "empty-nor", class: "draft here reading empty" }
+                        div { id: "empty-ins", class: "draft here empty" }
                         div { id: "written", class: "draft", "words" }
                     }
                 }
@@ -36,13 +42,13 @@ fn thread(typing: bool, viewed: &'static str) -> Element {
                         div { class: "sheet",
                             div { class: "messages",
                                 div {
-                                    div { id: "mine", class: "message mine focused",
-                                        div { class: "words", "a message of the user's" }
+                                    div { id: "mine", class: if focused { "message mine focused" } else { "message mine" },
+                                        div { id: "mine-words", class: "words", "a message of the user's" }
                                     }
                                 }
                                 div {
-                                    div { id: "agents", class: "message focused",
-                                        div { class: "words",
+                                    div { id: "agents", class: if focused { "message focused" } else { "message" },
+                                        div { id: "agents-words", class: "words",
                                             div { class: "part rho-message",
                                                 p { id: "prose", "prose" }
                                                 pre { id: "pre", code { id: "code", "fn now() -> Instant" } }
@@ -71,11 +77,15 @@ fn thread(typing: bool, viewed: &'static str) -> Element {
 }
 
 fn typing_with_viewed_400() -> Element {
-    thread(true, "--viewed: 400px;")
+    thread(true, "--viewed: 400px;", true)
 }
 
 fn reading_unmeasured() -> Element {
-    thread(false, "")
+    thread(false, "", true)
+}
+
+fn reading_unfocused() -> Element {
+    thread(false, "", false)
 }
 
 fn laid_out(app: fn() -> Element) -> DioxusDocument {
@@ -101,6 +111,20 @@ fn rect(doc: &BaseDocument, id: NodeId) -> (f64, f64, f64) {
     (rect.x, rect.width, rect.height)
 }
 
+/// How a colour reads once resolved, for comparing one drawn with one the
+/// theme names.
+fn oklch(lightness: f32, chroma: f32, hue: f32, alpha: f32) -> String {
+    format!(
+        "AbsoluteColor {{ components: ColorComponents({lightness:?}, {chroma:?}, {hue:?}), \
+         alpha: {alpha:?}, color_space: Oklch, flags: ColorFlags(0) }}"
+    )
+}
+
+/// Whether a colour, as [`left_bar`] and [`field`] give it, draws nothing.
+fn clear(color: String) -> bool {
+    color.contains("alpha: 0.0,")
+}
+
 /// The colour of `selector`'s left border, as drawn.
 fn left_bar(doc: &BaseDocument, selector: &str) -> String {
     let styles = doc
@@ -118,60 +142,169 @@ fn left_bar(doc: &BaseDocument, selector: &str) -> String {
     )
 }
 
-/// The mark the focus puts beside a message: where it is drawn, if it is.
-fn focus_mark(doc: &BaseDocument, selector: &str) -> Option<(f64, f64, f64)> {
-    let id = doc.get_node(node(doc, selector)).unwrap().before()?;
-    let drawn = rect(doc, id);
-    (drawn.1 > 0.0 && drawn.2 > 0.0).then_some(drawn)
+/// The colour of `selector`'s background.
+fn field(doc: &BaseDocument, selector: &str) -> String {
+    let styles = doc
+        .get_node(node(doc, selector))
+        .unwrap()
+        .primary_styles()
+        .unwrap();
+    let color = styles.get_inherited_text().color;
+    format!(
+        "{:?}",
+        styles
+            .get_background()
+            .background_color
+            .resolve_to_absolute(&color)
+    )
 }
 
-/// The focus on a message of the user's leaves its teal bar where it is,
-/// and draws its own mark in a slot left of it: 2 px wide, 2 px clear of
-/// the bar, as tall as the message.
+/// The colour a strip's column pips that show are drawn in
+/// (`scrollbar-color`'s thumb), and the others' (its track).
+fn pips(doc: &BaseDocument, selector: &str) -> (String, String) {
+    match doc.get_node(node(doc, selector)).unwrap().scrollbar_color() {
+        blitz_dom::node::ScrollbarColor::Colors { thumb, track } => {
+            (format!("{thumb:?}"), format!("{track:?}"))
+        }
+        blitz_dom::node::ScrollbarColor::Auto => panic!("{selector} names no pip colours"),
+    }
+}
+
+/// Where `selector` is drawn: its edges, in CSS pixels.
+fn edges(doc: &BaseDocument, selector: &str) -> (f64, f64, f64, f64) {
+    let rect = doc.get_client_bounding_rect(node(doc, selector)).unwrap();
+    (rect.x, rect.y, rect.width, rect.height)
+}
+
+/// Stepping onto a message with `j` and `k` only paints: the message, its
+/// words and the messages under it are where they were, to the pixel.
 #[test]
-fn a_focused_message_keeps_the_users_bar_and_marks_beside_it() {
+fn focusing_a_message_moves_nothing() {
+    let focused = laid_out(reading_unmeasured);
+    let unfocused = laid_out(reading_unfocused);
+    for selector in [
+        "#mine",
+        "#mine-words",
+        "#agents",
+        "#agents-words",
+        "#prose",
+        "#long-words",
+    ] {
+        assert_eq!(
+            edges(&focused.inner(), selector),
+            edges(&unfocused.inner(), selector),
+            "{selector}"
+        );
+    }
+}
+
+/// A message's field reaches 5 px above and below its words and 12 px past
+/// them, while its words start on the sheet's edge, 36 px in, as they did
+/// without it.
+#[test]
+fn a_messages_field_lies_around_its_words() {
     let doc = laid_out(reading_unmeasured);
     let doc = doc.inner();
-    let mine = node(&doc, "#mine");
-    let (bar, _, tall) = rect(&doc, mine);
-    // The sheet's edge is 36 px in; the user's bar hangs 12 px left of it.
-    assert_eq!(bar, 24.0);
-    assert_eq!(
-        left_bar(&doc, "#mine"),
-        left_bar(&doc, "#written"),
-        "the user's bar, as the draft's"
-    );
-    let (x, wide, high) = focus_mark(&doc, "#mine").expect("a focused message is marked");
-    assert_eq!((x, wide, high), (20.0, 2.0, tall));
-    // An agent's message is marked in the same slot.
-    let (x, wide, _) = focus_mark(&doc, "#agents").expect("marked");
-    assert_eq!((x, wide), (20.0, 2.0));
+    let (x, y, wide, high) = edges(&doc, "#agents");
+    let (words_x, words_y, _, words_high) = edges(&doc, "#prose");
+    // The bar 12 px left of the sheet's edge, the words on it.
+    assert_eq!((x, words_x), (24.0, 36.0));
+    assert_eq!(words_y - y, 5.0);
+    let (_, _, words_wide, _) = edges(&doc, "#prose");
+    assert!(high >= words_high + 10.0, "{high} {words_high}");
+    // The measure of words, with the bar and its 10 px of air before them
+    // and 12 px past them.
+    assert_eq!(wide, 2.0 + 10.0 + words_wide + 12.0);
 }
 
-/// While the draft is written in, its point is the one mark: no message
-/// shows the focus.
+/// The focused message lies on a whisper of a field with its bar in the
+/// title's colour; the user's own on a whisper of teal with a brighter
+/// teal bar. No second bar is drawn beside it.
 #[test]
-fn writing_in_the_draft_hides_the_messages_focus_mark() {
-    let reading = laid_out(reading_unmeasured);
-    assert!(focus_mark(&reading.inner(), "#mine").is_some());
+fn a_focused_message_lies_on_a_wash_with_one_bar() {
+    let doc = laid_out(reading_unmeasured);
+    let doc = doc.inner();
+    assert_eq!(field(&doc, "#agents"), oklch(0.251, 0.019, 150.0, 1.0));
+    assert_eq!(left_bar(&doc, "#agents"), oklch(0.78, 0.012, 95.0, 1.0));
+    assert_eq!(field(&doc, "#mine"), oklch(0.253, 0.026, 172.0, 1.0));
+    assert_eq!(left_bar(&doc, "#mine"), oklch(0.82, 0.125, 185.0, 1.0));
+    for selector in ["#mine", "#agents"] {
+        assert!(
+            doc.get_node(node(&doc, selector))
+                .unwrap()
+                .before()
+                .is_none(),
+            "{selector}"
+        );
+    }
+    // Unfocused, an agent's message has no field and no bar, the user's
+    // its teal bar alone.
+    let doc = laid_out(reading_unfocused);
+    let doc = doc.inner();
+    assert!(clear(field(&doc, "#agents")));
+    assert!(clear(left_bar(&doc, "#agents")));
+    assert!(clear(field(&doc, "#mine")));
+    assert_eq!(left_bar(&doc, "#mine"), oklch(0.6, 0.085, 185.0, 1.0));
+}
+
+/// While the draft is written in, its point is the one mark: the focused
+/// message shows no field, and the user's keeps its own teal bar.
+#[test]
+fn writing_in_the_draft_hides_the_messages_focus() {
     let doc = laid_out(typing_with_viewed_400);
     let doc = doc.inner();
-    assert_eq!(focus_mark(&doc, "#mine"), None);
-    assert_eq!(focus_mark(&doc, "#agents"), None);
+    assert!(clear(field(&doc, "#agents")));
+    assert!(clear(left_bar(&doc, "#agents")));
+    assert!(clear(field(&doc, "#mine")));
+    assert_eq!(left_bar(&doc, "#mine"), oklch(0.6, 0.085, 185.0, 1.0));
 }
 
-/// An empty draft has no bar beside it, only its point; one with words
-/// has the user's bar.
+/// A strip's pips that show are in the title's colour while its message
+/// is focused, and amber otherwise or while the draft is written in; the
+/// others in the seam's.
 #[test]
-fn an_empty_draft_has_no_bar() {
+fn the_pips_that_show_are_bright_on_the_focused_message() {
+    let seam = oklch(0.32, 0.018, 150.0, 1.0);
+    let amber = oklch(0.795, 0.145, 78.0, 0.42);
+    let doc = laid_out(reading_unmeasured);
+    assert_eq!(
+        pips(&doc.inner(), "#agents-words"),
+        (oklch(0.78, 0.012, 95.0, 1.0), seam.clone())
+    );
+    assert_eq!(
+        pips(&doc.inner(), "#long-words"),
+        (amber.clone(), seam.clone())
+    );
+    let doc = laid_out(typing_with_viewed_400);
+    assert_eq!(pips(&doc.inner(), "#agents-words"), (amber, seam));
+}
+
+/// An empty draft keeps a faint teal rail where the keys are not; where
+/// they are, the rail is the point's colour: the title's in `NOR`, teal in
+/// `INS`. One with words has the user's bar.
+#[test]
+fn an_empty_draft_keeps_a_faint_rail() {
     let doc = laid_out(reading_unmeasured);
     let doc = doc.inner();
-    let surface = left_bar(&doc, "#empty");
-    assert!(
-        surface.contains("0.0)") || surface.contains("alpha: 0"),
-        "{surface}"
-    );
-    assert_ne!(left_bar(&doc, "#written"), surface);
+    assert_eq!(left_bar(&doc, "#empty"), oklch(0.6, 0.085, 185.0, 0.38));
+    assert_eq!(left_bar(&doc, "#empty-nor"), oklch(0.78, 0.012, 95.0, 1.0));
+    assert_eq!(left_bar(&doc, "#empty-ins"), oklch(0.82, 0.125, 185.0, 1.0));
+    assert_eq!(left_bar(&doc, "#written"), oklch(0.6, 0.085, 185.0, 1.0));
+}
+
+/// The placeholder sits on the draft's row, past the point: 16 px past the
+/// sheet's edge, clear of `NOR`'s block an em wide; 6 px, `design.caret
+/// air` past `INS`'s bar.
+#[test]
+fn the_placeholder_clears_the_point() {
+    let doc = laid_out(reading_unmeasured);
+    let doc = doc.inner();
+    let (x, y, _, high) = edges(&doc, "#placeholder");
+    let (_, draft_y, _, draft_high) = edges(&doc, "#empty");
+    assert_eq!((x, y, high), (36.0 + 16.0, draft_y, draft_high));
+    let doc = laid_out(typing_with_viewed_400);
+    let (x, _, _, _) = edges(&doc.inner(), "#placeholder");
+    assert_eq!(x, 36.0 + 6.0);
 }
 
 /// A long message's columns are at most the view's height less a row

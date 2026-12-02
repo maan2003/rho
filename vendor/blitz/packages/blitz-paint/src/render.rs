@@ -798,6 +798,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         // unscrolled above the clipped content.
                         cx.transform = unscrolled_transform;
                         cx.draw_scroll_marks(scene);
+                        cx.draw_column_pips(scene);
                         #[cfg(feature = "scrollbars")]
                         cx.draw_scrollbars(scene);
                     },
@@ -921,6 +922,21 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
 }
 
 /// A context of loaded and hot data to draw the element from
+/// The lengths a custom property of `style` holds, as CSS px: `None` unless it holds only
+/// lengths in `px`, one or more.
+fn custom_lengths(style: &ComputedValues, name: &str) -> Option<Vec<f64>> {
+    let value = style
+        .custom_properties()
+        .get_for_cssom(&style::Atom::from(name))
+        .and_then(|value| value.as_universal())?;
+    let lengths: Option<Vec<f64>> = value
+        .css
+        .split_whitespace()
+        .map(|length| length.strip_suffix("px")?.parse::<f64>().ok())
+        .collect();
+    lengths.filter(|lengths| !lengths.is_empty())
+}
+
 struct ElementCx<'dom, 'a> {
     context: &'dom BlitzDomPainter<'dom, 'a>,
     frame: CssBox,
@@ -1206,6 +1222,76 @@ impl ElementCx<'_, '_> {
         }
         if past_left {
             draw(border_box.x0, -1.0, left_gap);
+        }
+    }
+
+    /// rho's column pips, `--rho-column-pips: <width> <height> <gap> <y-offset>` on a
+    /// multi-column scroll container (`blitz_dom::MulticolLayout`) whose columns go on past
+    /// its edges: a dash `<width>` by `<height>` with round ends for each column, `<gap>`
+    /// apart, in a row whose right end is the box's right edge and whose top is `<y-offset>`
+    /// below its bottom edge. A column whose middle is in view is in the thumb colour of
+    /// `scrollbar-color`, the others in its track colour (or else in `color`, the others at
+    /// a third of its alpha). Words in one column, or in columns that all show, show none. A
+    /// rho extension, for the same reasons as [`Self::draw_scroll_marks`].
+    fn draw_column_pips(&self, scene: &mut impl PaintScene) {
+        let node = self.node;
+        if !node.is_scroll_container() || node.scroll_width() <= node.client_width() {
+            return;
+        }
+        let Some(columns) = self.element.multicol.as_deref() else {
+            return;
+        };
+        if columns.column_count < 2 {
+            return;
+        }
+        let Some(lengths) = custom_lengths(&self.style, "rho-column-pips") else {
+            return;
+        };
+        let [width, height, gap, offset] = lengths[..] else {
+            return;
+        };
+        let (active, idle) = match node.scrollbar_color() {
+            blitz_dom::node::ScrollbarColor::Colors { thumb, track } => {
+                (thumb.as_srgb_color(), track.as_srgb_color())
+            }
+            blitz_dom::node::ScrollbarColor::Auto => {
+                let color = self.style.clone_color().as_srgb_color();
+                (color, color.multiply_alpha(1.0 / 3.0))
+            }
+        };
+        // Where the scrollport shows, from the padding box's left edge, as the columns are.
+        let from = f64::from(node.scroll_offset().x);
+        let to = from + f64::from(node.client_width());
+        let origin = f64::from(columns.content_origin.x) - self.frame.border_width.x0 / self.scale;
+        let count = columns.column_count;
+        let scale = self.scale;
+        let row = count as f64 * width + (count - 1) as f64 * gap;
+        let left = self.frame.border_box.x1 / scale - row;
+        let top = self.frame.border_box.y1 / scale + offset;
+        for index in 0..count {
+            let middle = origin
+                + f64::from(columns.column_x(index))
+                + f64::from(columns.column_width) / 2.0;
+            let color = match (from..=to).contains(&middle) {
+                true => active,
+                false => idle,
+            };
+            let x = left + index as f64 * (width + gap);
+            let dash = kurbo::RoundedRect::new(
+                x * scale,
+                top * scale,
+                (x + width) * scale,
+                (top + height) * scale,
+                height * scale / 2.0,
+            );
+            scene.fill(
+                Fill::NonZero,
+                self.transform,
+                color,
+                None,
+                &dash,
+                AntiAliasing::Enabled,
+            );
         }
     }
 

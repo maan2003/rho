@@ -1,4 +1,5 @@
 use super::{ALMOST_OPAQUE, ElementCx, to_image_quality, to_peniko_image};
+use crate::kurbo_css::CssBox;
 use crate::color::{Color, ToColorColor};
 use crate::gradient::to_peniko_gradient;
 use anyrender::{AntiAliasing, NonUniformRoundedRect, PaintScene};
@@ -145,7 +146,17 @@ impl ElementCx<'_, '_> {
         }
         // The canvas already paints this element's background color.
         if self.context.canvas_background_node_id != Some(self.node.id) {
-            self.draw_solid_bg(scene, &background_clip_path);
+            match self.reach_of_columns() {
+                Some(frame) => {
+                    let shape = match background_clip {
+                        BoxModelBox::BorderBox => frame.border_box_shape(),
+                        BoxModelBox::PaddingBox => frame.padding_box_shape(),
+                        BoxModelBox::ContentBox => frame.content_box_shape(),
+                    };
+                    self.draw_solid_bg(scene, &shape);
+                }
+                None => self.draw_solid_bg(scene, &background_clip_path),
+            }
         }
 
         for idx in (0..layer_count).rev() {
@@ -381,6 +392,44 @@ impl ElementCx<'_, '_> {
                 );
             }
         }
+    }
+
+    /// rho's `--rho-background-columns: <pad>`: while a child of the box is laid out in more
+    /// than one column (`blitz_dom::MulticolLayout`) and so reaches past the box's right edge,
+    /// the box's background colour reaches `<pad>` past the child's right edge, so a box's
+    /// background marks all of the columns of its words and not only the first. Its frame so
+    /// widened, or `None` where it stays as laid out. Paint alone: layout does not move. A
+    /// rho extension, as CSS sizes a box from its own width only; a custom property, as Stylo
+    /// parses only standard ones.
+    fn reach_of_columns(&self) -> Option<CssBox> {
+        let pad = super::custom_lengths(&self.style, "rho-background-columns")?;
+        let [pad] = pad[..] else {
+            return None;
+        };
+        let tree = self.node.tree();
+        let children = self.node.layout_children.borrow();
+        let right = children
+            .iter()
+            .flatten()
+            .map(|&id| &tree[id])
+            .filter(|child| {
+                child
+                    .element_data()
+                    .and_then(|el| el.multicol.as_deref())
+                    .is_some_and(|columns| columns.column_count > 1)
+            })
+            .map(|child| {
+                let layout = child.final_layout();
+                f64::from(layout.location.x + layout.size.width)
+            })
+            .reduce(f64::max)?;
+        let right = (right + pad) * self.scale;
+        if right <= self.frame.border_box.x1 {
+            return None;
+        }
+        let mut frame = self.frame.clone();
+        frame.border_box.x1 = right;
+        Some(frame)
     }
 
     fn draw_solid_bg(&self, scene: &mut impl PaintScene, shape: &impl Shape) {

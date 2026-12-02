@@ -47,21 +47,30 @@
 /* Each message the window draws, with the lines under it, is one box
    measured whole: its last margin inside it. */
 .chat-thread .messages > div { display: flow-root; }
-.message { position: relative; max-width: 80ch; margin-left: -12px; padding-left: 10px; border-left: 2px solid transparent; margin-bottom: var(--row); }
+/* A message's field reaches 5 px above and below its words and 12 px
+   past them, its margins taking the room back, so its words sit and wrap
+   where they would without it; focused or not, it is the same box, and stepping with
+   `j` and `k` only paints. */
+.message {
+  position: relative; max-width: 80ch; border-left: 2px solid transparent; border-radius: 3px;
+  padding: 5px 12px 5px 10px; margin: -5px -12px calc(var(--row) - 5px) -12px;
+  /* Over words in columns the field goes across them all (Blitz's
+     background.rs). */
+  --rho-background-columns: 12px;
+}
 .message.mine { color: var(--marked); border-left-color: var(--marked-bar); }
 .message.mine.slow { color: var(--quiet); }
 .message.system { color: var(--quiet); }
 .message .voice { color: var(--quiet); }
 /* The message the keys are on, stepped onto with `j` and `k` or into
-   with `enter`, carries the title's bar, in a slot of its own 4 px left
-   of the user's bar: a message of the user's keeps its bar focused.
+   with `enter`, lies on a whisper of a field with its bar in the title's
+   colour; the user's own on a whisper of teal, its teal bar brighter.
    While the draft is written in, its point is the one mark of where the
-   keys are, and the message shows none. */
-.message.focused::before {
-  content: ""; position: absolute; left: -6px; top: 0; bottom: 0; width: 2px;
-  background: var(--title);
-}
-.chat-thread.typing .message.focused::before { display: none; }
+   keys are, and the message shows none: the user's keeps its own bar. */
+.message.focused { background: var(--focus-wash); border-left-color: var(--title); }
+.message.mine.focused { background: var(--focus-wash-mine); border-left-color: var(--keys-in-motion); }
+.chat-thread.typing .message.focused { background: transparent; border-left-color: transparent; }
+.chat-thread.typing .message.mine.focused { border-left-color: var(--marked-bar); }
 /* Two of an agent's messages one under the other are set a little
    further apart than a turn between the user and an agent, which the
    user's bar marks, so they do not read as one message. */
@@ -69,7 +78,7 @@
 /* A flash is the now, quiet (`design.flash`); an agent's earlier ones
    fold to one quiet line right under its newest. */
 .message.flash { color: var(--quiet); }
-.message.folds { margin-bottom: 0; }
+.message.folds { margin-bottom: -5px; }
 .earlier { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 10px; border-left: 2px solid transparent; color: var(--quiet); }
 .tangent { max-width: 80ch; margin: 0 0 var(--row) -12px; padding-left: 22px; border-left: 2px solid transparent; color: var(--quiet); }
 /* The words box is a rho strip (`chat.a long message reads as a strip of
@@ -82,9 +91,10 @@
    The max height is the thread's visible height, under the canopy
    however many rows the draft takes (`--viewed`, the view's own height,
    set once it is measured), less a row above and below. While columns go
-   on past an edge, a chevron most of a row tall and a fainter bar along the edge mark
-   it in the margin, in the attention colour of `↑ new` (`--rho-scroll-marks`
-   in Blitz's render.rs).
+   on past an edge, a row of dashes under the strip's right end, one for
+   each column, says how many there are and which show: those in amber,
+   in the title's colour while the message is focused, the rest in the
+   seam's (`--rho-column-pips` in Blitz's render.rs).
    An image a little wider than a column keeps its width and hangs into the
    next one, whose lines flow around it, up to 1.4 columns wide; a wider one
    goes across the columns as an island does (`--rho-column-overhang` in
@@ -104,9 +114,11 @@
   --rho-column-strip: 0.75;
   --rho-column-overhang: 1.4;
   --rho-column-snap: 0.25;
-  scrollbar-color: var(--attention) transparent;
-  --rho-scroll-marks: 10px 18px 21px;
+  scrollbar-color: var(--column-pip-idle) var(--seam);
+  --rho-column-pips: 14px 3px 5px 9px;
 }
+.message.focused .words { scrollbar-color: var(--title) var(--seam); }
+.chat-thread.typing .message.focused .words { scrollbar-color: var(--column-pip-idle) var(--seam); }
 /* A part's blocks are the words' own, so columns break between them. */
 .message .words .part { display: contents; }
 /* In one column, the words keep the sheet's measure; in columns, each is
@@ -121,11 +133,20 @@
   border: none; border-left: 2px solid var(--marked-bar); padding: 0 0 0 10px;
   font: inherit; line-height: var(--row); outline: none; resize: none;
 }
-/* An empty draft has no words for the bar to mark: its point alone
-   shows it, where the keys are on it, and nothing else does. */
-.draft.empty { border-left-color: transparent; }
-.draft.here { caret-color: var(--keys-in-motion); }
+/* An empty draft keeps a faint rail, so it shows where the next words go
+   with the keys elsewhere; where the keys are on it, the rail is the
+   point's colour: the title's in `NOR`, teal in `INS`. */
+.draft.empty { border-left-color: var(--draft-rail-empty); }
+.draft.here { caret-color: var(--keys-in-motion); border-left-color: var(--keys-in-motion); }
 /* A refused reply written again in place: its message's bar is the draft's. */
 .message .draft { margin: 0; border-left: none; padding-left: 0; }
 /* In `NOR`, the point on the draft is a block as on the letters below. */
-.draft.here.reading { caret-color: var(--title); }
+.draft.here.reading { caret-color: var(--title); border-left-color: var(--title); }
+/* What an empty draft is for, quiet, past the point: a block in `NOR`,
+   a bar in `INS`. It takes no keys and no clicks. */
+.chat-thread .canopy .written { position: relative; }
+.chat-thread .canopy .placeholder {
+  position: absolute; top: 0; left: 16px; height: var(--row); line-height: var(--row);
+  color: var(--quiet); opacity: 0.72; pointer-events: none; white-space: nowrap;
+}
+.chat-thread.typing .canopy .placeholder { left: 6px; }

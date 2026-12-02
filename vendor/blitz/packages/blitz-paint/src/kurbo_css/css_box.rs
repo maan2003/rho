@@ -668,6 +668,15 @@ fn start_angle(bt_width: f64, br_width: f64, radii: Vec2) -> f64 {
     radius with 40px/10px border widths), always yielding t in [0, π/2).
     */
 
+    // A side with no border gives the whole corner to the other one; with
+    // neither side bordered there is nothing to split, and the middle does.
+    if x == f64::INFINITY {
+        return FRAC_PI_2;
+    }
+    if x.is_nan() {
+        return std::f64::consts::FRAC_PI_4;
+    }
+
     use std::f64::consts::SQRT_2;
     let sqrt_x = x.sqrt();
     let s = sqrt_x / (sqrt_x + SQRT_2);
@@ -778,6 +787,17 @@ mod tests {
     fn handles_k_equal_two() {
         // k = radii.y / (w * radii.x) = 40 / ((10/40) * 80) = 2.0
         assert_solves(10.0, 40.0, Vec2 { x: 80.0, y: 40.0 });
+    }
+
+    /// A corner whose top (or bottom) side has no border, as under a
+    /// left border alone, belongs to the left side whole: the angle is a
+    /// number, not the NaN of `0 / 0`, so the edge's path is drawn.
+    #[test]
+    fn a_corner_of_one_bordered_side_is_that_sides() {
+        let radii = Vec2 { x: 3.0, y: 3.0 };
+        assert_eq!(start_angle(0.0, 2.0, radii), FRAC_PI_2);
+        assert_eq!(start_angle(2.0, 0.0, radii), 0.0);
+        assert!(start_angle(0.0, 0.0, radii).is_finite());
     }
 
     #[test]
