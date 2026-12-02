@@ -81,6 +81,10 @@ struct DraftRow {
     /// The images pasted into it, their bytes kept in [`DRAFT_IMAGES`].
     #[senax(default)]
     images: Vec<ImageRef>,
+    /// When its words last changed ([`Draft::changed`]). None on a row an
+    /// older build wrote, which reads as changed when the copy opens.
+    #[senax(default)]
+    changed: Option<UnixMs>,
 }
 
 impl DraftRow {
@@ -93,6 +97,7 @@ impl DraftRow {
                 .map(|range| (range.start, range.end))
                 .collect(),
             editing: None,
+            changed: Some(draft.changed),
             images: draft
                 .images
                 .iter()
@@ -138,6 +143,7 @@ impl DraftRow {
                     Some(DraftImage::new(image.media_type, data))
                 })
                 .collect(),
+            changed: self.changed.unwrap_or_else(UnixMs::now),
         }
     }
 }
@@ -1394,6 +1400,7 @@ mod tests {
                     text: "half".into(),
                     pasted: vec![0..2],
                     images: Vec::new(),
+                    ..Draft::default()
                 },
                 editing: None,
             }
@@ -1936,6 +1943,7 @@ mod tests {
             text: words.into(),
             pasted,
             images: Vec::new(),
+            ..Draft::default()
         };
         cache.write_draft(
             &thread(1).address(),

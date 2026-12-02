@@ -45,7 +45,7 @@ A card is titled by the thread's subject and carries the thread's labels.
 | A12 | Its agents' runtimes running, waiting, idle, stopped on an error, or retrying | changes nothing: the runtime is not mail |
 | A13 | The thread muted | nothing |
 | A14 | A stop mailed by the system bot: the work failed, or its agent was lost | one card, with the stop’s reason; stays until answered or recovered |
-| A18 | The user began an answer: the thread's draft holds words | deals ahead of every card that is neither live nor drafted, so the user finishes what they began; `space-j` skips it like any other (S1) |
+| A18 | The user began something: the thread's Draft holds words they have not sent | its card weighs `DRAFT_BOOST` (half a day of waiting) more, so it deals ahead of an untouched card of the same weight but not of one that has waited much longer, and behind a live one; with nothing unread it is a card all the same, `draft`, from when the words last changed; done puts that away, its words kept, until they change; `space-j` skips and `space s` snoozes it like any other (S1, Z1) |
 | A17 | Its agent cannot reach its model, or its Claude account’s allowance is empty | no stop in the thread and no card for it: `stuck` is said quietly; an empty allowance is one `needs you` card per account across every host for every thread it holds up, opening the usage chart; a model that refuses the key or the model, or has not answered for half an hour, is one `needs you` card per provider and cause, opening the threads it holds |
 
 ## Snoozes
@@ -110,7 +110,7 @@ the dealer makes of a source shaped like it.
 | # | Rule |
 |---|---|
 | X1 | One card per node |
-| X6 | Live cards deal first, the newest first; then drafted ones (A18); each of the rest highest priority first; equal ones by address |
+| X6 | Live cards deal first, the newest first; each of the rest highest priority first, a drafted one's boost in it (A18); equal ones by address |
 | X3 | The hand changes by itself only at `next_change`: a snooze ending, a skip running out, a card's live hour ending. A card's words say its age as of the clock of the view that shows them (`Card::label_at`), so an age moving on is no change to the hand |
 | X4 | "In 1h" is an hour on any clock; "tomorrow" starts at the user's own midnight |
 | X5 | Ranking with a warm cache is ranking from scratch |

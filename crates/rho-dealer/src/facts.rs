@@ -381,6 +381,17 @@ impl<'a> Facts<'a> {
             .max()
     }
 
+    /// When the user last said done on the node, or put it on an old
+    /// pile, which reads as done: what a claim with nothing in it to read
+    /// through, such as a thread's unsent Draft, is settled by while it
+    /// has not changed since.
+    pub fn settled_at(self) -> Option<Timestamp> {
+        self.0.iter().rev().find_map(|entry| {
+            matches!(entry.fact, Fact::Settled { .. } | Fact::Piled { .. })
+                .then(|| entry.at.timestamp())
+        })
+    }
+
     /// Individual mail and version pairs an older build's verdict took out
     /// of the deal.
     pub fn seen_mail(self) -> impl Iterator<Item = (u64, u64)> + 'a {

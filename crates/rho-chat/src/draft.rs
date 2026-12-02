@@ -14,7 +14,7 @@ use rho_local::EntryId;
 use crate::ThreadId;
 
 /// A thread's unsent words, and the images pasted with them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Draft {
     pub text: String,
     /// The byte ranges of `text` the user pasted, which the editor tracks:
@@ -23,6 +23,12 @@ pub struct Draft {
     /// The images pasted into it, in the order they were, which go with
     /// the words when they are sent.
     pub images: Vec<DraftImage>,
+    /// When its words or images last changed on this device: a thread
+    /// whose Draft holds words is a card from then, and done on it holds
+    /// until they change again. The mailbox stamps it as it keeps a
+    /// Draft whose words differ from those it held
+    /// ([`crate::Mailbox::set_draft`]); what a caller hands it is not read.
+    pub changed: UnixMs,
 }
 
 /// An image pasted into a draft, as the clipboard held it. Named by its
@@ -82,9 +88,36 @@ impl std::fmt::Debug for DraftImage {
     }
 }
 
+/// Two drafts are the same when they hold the same words, pasted where
+/// they are, and the same images: when they were written is not what
+/// they say.
+impl PartialEq for Draft {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.pasted == other.pasted && self.images == other.images
+    }
+}
+
+impl Eq for Draft {}
+
 impl Draft {
     pub fn is_empty(&self) -> bool {
         self.text.is_empty() && self.images.is_empty()
+    }
+
+    /// Whether it holds anything the user would send: words other than
+    /// spaces, or an image.
+    pub fn holds_words(&self) -> bool {
+        !self.text.trim().is_empty() || !self.images.is_empty()
+    }
+
+    /// This draft as kept after `held`: changed now when its words or
+    /// images are not `held`'s, and when `held` was otherwise.
+    pub(crate) fn kept_after(mut self, held: &Draft) -> Self {
+        self.changed = match self.text == held.text && self.images == held.images {
+            true => held.changed,
+            false => UnixMs::now(),
+        };
+        self
     }
 
     /// What sending it says: `text`, the words as they go, then each
@@ -198,10 +231,12 @@ impl UnsentState {
 impl Unsent {
     /// A thread opened now, its draft holding `carried`.
     pub fn new(carried: String, origin: Option<ThreadId>, under: Option<ThreadId>) -> Self {
+        let at = UnixMs::now();
         Self {
-            at: UnixMs::now(),
+            at,
             draft: Draft {
                 text: carried.clone(),
+                changed: at,
                 ..Draft::default()
             },
             carried,
@@ -248,11 +283,13 @@ mod tests {
             text: ":rho fix it".into(),
             pasted: vec![5..8],
             images: Vec::new(),
+            ..Draft::default()
         };
         let after = Draft {
             text: "and log it".into(),
             pasted: vec![4..7],
             images: Vec::new(),
+            ..Draft::default()
         };
         let both = sent.clone().then(after.clone());
         assert_eq!(both.text, ":rho fix it\nand log it");

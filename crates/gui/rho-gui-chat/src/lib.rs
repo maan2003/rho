@@ -20,6 +20,7 @@
 //! host's catch-up that arrived meanwhile, and the screens say `reading
 //! the mail…` until they are in.
 
+mod drafted;
 mod key;
 mod labels;
 mod local;
@@ -480,35 +481,52 @@ impl System for Chat {
         }
         let mut claims = mailbox.claims(marks);
         claims.extend(self.locals.claims(marks));
-        // A thread the user began an answer to deals ahead of those they
-        // did not touch, so they finish it (`rho-dealer` A18). Few threads
-        // hold a draft; the claims of the rest are handed out as they are.
-        let drafted: HashSet<Address> = mailbox
-            .drafts()
-            .map(|(thread, draft)| (thread.address(), draft))
+        // Every thread whose Draft holds words is a card, or presses harder
+        // for them (`rho-dealer` A18). Few threads hold a draft; the claims
+        // of the rest are handed out as they are.
+        let changed = |address: Address, draft: &rho_chat::draft::Draft| {
+            draft.holds_words().then_some(drafted::Drafted {
+                address,
+                changed: draft.changed,
+            })
+        };
+        let unsent = mailbox.unsents().filter_map(|(id, unsent)| {
+            let writing = unsent.state == rho_chat::draft::UnsentState::Writing;
+            (writing && !unsent.is_empty())
+                .then(|| changed(id.address(), &unsent.draft))
+                .flatten()
+        });
+        let words: Vec<drafted::Drafted> = (mailbox.drafts())
+            .filter_map(|(thread, draft)| changed(thread.address(), draft))
             .chain(
-                mailbox
-                    .local_drafts()
-                    .map(|(thread, draft)| (thread.address(), draft)),
+                (mailbox.local_drafts())
+                    .filter_map(|(thread, draft)| changed(thread.address(), draft)),
             )
-            .filter(|(_, draft)| holds_words(draft))
-            .map(|(address, _)| address)
+            .chain(unsent)
             .collect();
-        if !drafted.is_empty() {
-            for claim in &mut claims {
-                if drafted.contains(&claim.address) {
-                    Arc::make_mut(claim).drafted = true;
+        drafted::deal(&mut claims, words, marks, |address| {
+            Some(match ThreadKey::from_address(address)? {
+                ThreadKey::Remote(thread) => drafted::Named {
+                    title: mailbox.chat(thread.host)?.name(thread.message)?,
+                    labels: mailbox.labels_shown(thread),
+                },
+                ThreadKey::Unsent(id) => drafted::Named {
+                    title: unsent_title(mailbox.unsent(id)?),
+                    labels: Vec::new(),
+                },
+                ThreadKey::Local(thread) => {
+                    let thread = rho_local::thread(marks, thread);
+                    drafted::Named {
+                        title: local::title(thread.as_ref()),
+                        labels: (thread.iter())
+                            .flat_map(|thread| thread.tags.iter().map(ToString::to_string))
+                            .collect(),
+                    }
                 }
-            }
-        }
+            })
+        });
         Some(claims)
     }
-}
-
-/// Whether `draft` holds anything the user would send: words other than
-/// spaces, or an image.
-fn holds_words(draft: &rho_chat::draft::Draft) -> bool {
-    !draft.text.trim().is_empty() || !draft.images.is_empty()
 }
 
 /// `rename thread` on a host's thread or a `🔒` one, and `discard thread`
@@ -2154,6 +2172,7 @@ mod tests {
             text: ":rho fix it".into(),
             pasted: Vec::new(),
             images: Vec::new(),
+            ..Draft::default()
         };
         mailbox.set_unsent_draft(unsent, written.clone());
         assert_eq!(
@@ -2176,6 +2195,7 @@ mod tests {
             text: "and log".into(),
             pasted: Vec::new(),
             images: Vec::new(),
+            ..Draft::default()
         };
         mailbox.set_unsent_draft(unsent, after.clone());
         assert_eq!(thread::draft_of(&mailbox, key), after);
@@ -2284,6 +2304,7 @@ mod tests {
                 text: "half".into(),
                 pasted: Vec::new(),
                 images: Vec::new(),
+                ..Draft::default()
             },
         );
         let sent = mailbox.new_unsent(Unsent::new(String::new(), None, None));
@@ -2293,6 +2314,7 @@ mod tests {
                 text: "go".into(),
                 pasted: Vec::new(),
                 images: Vec::new(),
+                ..Draft::default()
             },
         );
         mailbox.start_thread(sent, HOST, Vec::new(), Default::default(), "go".into());

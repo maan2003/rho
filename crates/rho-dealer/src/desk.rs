@@ -17,7 +17,7 @@ const WAITING_LIMIT: usize = 7;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeskRow {
     pub subject: String,
-    /// `failed`, `away`.
+    /// `failed`, `away`, `draft`.
     pub tag: Option<Tag>,
     /// The first label the card's thread carries, as the window shows it:
     /// `:rho`, or `:rho@lab` while two hosts have a `rho`.
@@ -28,7 +28,7 @@ pub struct DeskRow {
 }
 
 /// A row's exception, in the colour of what it asks: a stop did not
-/// finish, and an away host is calm.
+/// finish, and an away host or a thread with only Draft words is calm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     pub words: String,
@@ -77,12 +77,14 @@ fn age_of(card: &Card, now: Timestamp) -> String {
         .map_or_else(String::new, |(_, age)| age.to_owned())
 }
 
-/// Why a card is an exception rather than a plain wait: a stop, or what
-/// needs the user. A card cached from a host that is away says `away`.
+/// Why a card is an exception rather than a plain wait: a stop, what
+/// needs the user, or only Draft words. A card cached from a host that is
+/// away says `away`.
 fn tag_of(card: &Card, away: bool) -> Option<Tag> {
     let (words, tone) = match card.kind() {
         CardKind::Stop(word) => (word.to_owned(), Tone::Stop),
         CardKind::NeedsYou => ("needs you".to_owned(), Tone::Stop),
+        CardKind::Draft => ("draft".to_owned(), Tone::Away),
         CardKind::Waits if away => ("away".to_owned(), Tone::Away),
         CardKind::Waits => return None,
     };

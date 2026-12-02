@@ -14,6 +14,14 @@ use jiff::{SignedDuration, Timestamp};
 pub const WAITING_SLOPE_PER_DAY: f64 = 12.0;
 /// An agent's mail addressed to the user: an ask, result, or stop.
 pub const AGENT_BLOCKED_HEAD_START: f64 = 1.0;
+/// A card whose thread holds Draft words the user has not sent: it
+/// presses as though it had waited half a day longer, so an answer they
+/// began comes back before new asks of the same weight, and a backlog
+/// that has waited days still comes first.
+pub const DRAFT_BOOST: f64 = 6.0;
+/// The head start of a card that is only Draft words: nobody else waits
+/// on it, and its boost ([`DRAFT_BOOST`]) is what it presses with.
+pub const DRAFT_HEAD_START: f64 = 0.0;
 /// A `🔒` local thread's reminder come due: the user asked to be brought
 /// it then, so it presses as mail addressed to them does.
 pub const REMINDER_HEAD_START: f64 = 1.0;

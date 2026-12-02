@@ -886,6 +886,7 @@ impl Mailbox {
     }
 
     pub fn set_draft(&mut self, thread: ThreadId, draft: Draft) {
+        let draft = draft.kept_after(self.draft(thread));
         self.cache.write_draft(&thread.address(), draft.clone());
         if draft.is_empty() {
             self.drafts.remove(&thread);
@@ -907,7 +908,8 @@ impl Mailbox {
             .map(|(thread, draft)| (*thread, &draft.draft))
     }
 
-    pub fn set_local_draft(&mut self, thread: LocalThreadId, draft: LocalDraft) {
+    pub fn set_local_draft(&mut self, thread: LocalThreadId, mut draft: LocalDraft) {
+        draft.draft = draft.draft.kept_after(&self.local_draft(thread).draft);
         if *self.local_draft(thread) == draft {
             return;
         }
@@ -944,6 +946,7 @@ impl Mailbox {
         let Some(unsent) = self.unsent.get_mut(&id) else {
             return;
         };
+        let draft = draft.kept_after(unsent.writing());
         if *unsent.writing() == draft {
             return;
         }
@@ -1080,6 +1083,7 @@ impl Mailbox {
             text: rho_agent_types::content_text(&outgoing.content),
             pasted: Vec::new(),
             images,
+            changed: outgoing.at,
         })
     }
 
@@ -1341,7 +1345,8 @@ impl Mailbox {
                         // Its words come back, with what was written after
                         // them.
                         let reply = std::mem::take(&mut thread.reply);
-                        thread.draft = std::mem::take(&mut thread.draft).then(reply);
+                        let sent = std::mem::take(&mut thread.draft);
+                        thread.draft = sent.clone().then(reply).kept_after(&sent);
                         self.cache.write_unsent(unsent, Some(thread.clone()));
                         Sent::Unsent(unsent)
                     }
@@ -1504,6 +1509,7 @@ static NO_DRAFT: Draft = Draft {
     text: String::new(),
     pasted: Vec::new(),
     images: Vec::new(),
+    changed: UnixMs(0),
 };
 
 /// A `🔒` thread's draft before the user writes any.
@@ -1512,6 +1518,7 @@ static NO_LOCAL_DRAFT: LocalDraft = LocalDraft {
         text: String::new(),
         pasted: Vec::new(),
         images: Vec::new(),
+        changed: UnixMs(0),
     },
     editing: None,
 };
@@ -2399,6 +2406,7 @@ mod tests {
             text: "see".into(),
             pasted: Vec::new(),
             images: vec![image(1), image(2)],
+            ..Draft::default()
         };
         {
             let mut mailbox = attached(dir.path());
@@ -2464,6 +2472,7 @@ mod tests {
             text: "see: a log".into(),
             pasted: vec![0..3, 5..10],
             images: Vec::new(),
+            ..Draft::default()
         };
         let note = LocalThreadId::from_rest(&format!("{:032x}", 9)).unwrap();
         let (writing, sending) = {
@@ -2531,6 +2540,54 @@ mod tests {
             Some(ENDPOINT),
             "the start waits in the outbox too"
         );
+    }
+
+    /// A Draft is stamped as its words change, never as it is written
+    /// back as it was, whatever stamp it is handed with, and keeps its
+    /// stamp through a restart: when a thread's words last changed is
+    /// when its card waits from, and what done holds until.
+    #[test]
+    fn a_draft_knows_when_its_words_last_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = LocalThreadId::from_rest(&format!("{:032x}", 9)).unwrap();
+        let handed = |text: &str| Draft {
+            changed: UnixMs(1),
+            ..draft(text)
+        };
+        let before = UnixMs::now();
+        let (changed, local, unsent) = {
+            let mut mailbox = attached(dir.path());
+            mailbox.set_draft(THREAD, handed("half"));
+            let changed = mailbox.draft(THREAD).changed;
+            assert!(changed >= before, "stamped now, not as handed");
+            mailbox.set_draft(THREAD, handed("half"));
+            assert_eq!(mailbox.draft(THREAD).changed, changed, "the same words");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            mailbox.set_draft(THREAD, handed("half more"));
+            let first = changed;
+            let changed = mailbox.draft(THREAD).changed;
+            assert!(changed > first, "other words, a later stamp");
+            mailbox.set_local_draft(
+                note,
+                LocalDraft {
+                    draft: handed("mine"),
+                    editing: None,
+                },
+            );
+            let id = mailbox.new_unsent(Unsent::new(String::new(), None, None));
+            mailbox.set_unsent_draft(id, handed("a start"));
+            mailbox.cache.flush();
+            let local = mailbox.local_draft(note).draft.changed;
+            let unsent = mailbox.unsent(id).unwrap().draft.changed;
+            assert!(local >= before && unsent >= before);
+            (changed, local, (id, unsent))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mailbox, _events) = Mailbox::open(db).unwrap();
+        assert_eq!(mailbox.draft(THREAD).changed, changed);
+        assert_eq!(mailbox.local_draft(note).draft.changed, local);
+        assert_eq!(mailbox.unsent(unsent.0).unwrap().draft.changed, unsent.1);
     }
 
     /// Detaching a host lets its mail go but keeps what the user wrote:

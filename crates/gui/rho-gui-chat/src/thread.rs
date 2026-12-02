@@ -231,7 +231,7 @@ fn write_back(editor: TextEditor, mut mailbox: Signal<Mailbox>, which: ThreadKey
     let draft = Draft {
         text,
         pasted,
-        images: kept.images.clone(),
+        ..kept.clone()
     };
     if kept != draft {
         set_draft_of(&mut mailbox.write(), which, draft.clone());

@@ -662,7 +662,8 @@ fn a_live_answer_chimes_once_and_space_j_opens_it() {
 }
 
 /// `space-j` over a card whose thread holds a half-written draft skips it
-/// like any other: the drafted card deals first, and once passed over
+/// like any other: the drafted card deals first, its boost outweighing a
+/// wait two units heavier, and once passed over
 /// stays out for its skip, so two cards never deal each other back and
 /// forth (`Flaky → Retry → Flaky…`).
 #[test]
@@ -675,7 +676,7 @@ fn space_j_skips_a_half_written_thread_like_any() {
     assert_eq!(
         cards(&window.hand()),
         ["flaky", "retry"],
-        "the drafted card deals first, though it waited less"
+        "the drafted card deals first, its boost over a heavier wait"
     );
 
     window.deal_next();

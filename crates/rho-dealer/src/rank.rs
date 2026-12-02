@@ -33,12 +33,16 @@ pub enum CardKind {
     /// act, such as an empty allowance or a host that refuses them: it
     /// passes through a label focus, as nothing else can bring it.
     NeedsYou,
+    /// Nothing waits but what the user wrote and did not send: its Draft
+    /// holds words (A18).
+    Draft,
 }
 
 impl CardKind {
     fn words(self) -> String {
         match self {
             Self::Waits => "waits · {age}".to_owned(),
+            Self::Draft => "draft · {age}".to_owned(),
             Self::Stop(word) => format!("{word} · {{age}}"),
             Self::NeedsYou => "needs you · {age}".to_owned(),
         }
@@ -70,9 +74,11 @@ pub struct Claim {
     /// the card is live. A snooze that ends speaks for the user as it
     /// does: they asked to be brought it then.
     pub spoke: Option<Timestamp>,
-    /// Whether the user began an answer to it that they have not sent:
-    /// its thread's draft holds words. A drafted card deals ahead of every
-    /// card the user has not touched, so they finish what they began.
+    /// Whether the user began something in it that they have not sent:
+    /// its thread's Draft holds words. A drafted card weighs
+    /// [`curve::DRAFT_BOOST`] more than its curve says (A18), so what they
+    /// began comes back before what they did not touch, unless that
+    /// presses much harder.
     pub drafted: bool,
 }
 
@@ -112,13 +118,11 @@ pub struct Card {
     curve: Curve,
     /// When it was ranked: its label says its age then.
     ranked_at: Timestamp,
+    /// How hard it presses, a drafted one's boost in it (A18).
     pub priority: f64,
     /// Live ([`curve::LIVE_WINDOW`]): it deals ahead of every card that is
     /// not, the newest first, and chimes as it comes.
     pub live: bool,
-    /// The user began an answer to it ([`Claim::drafted`]): it deals ahead
-    /// of every card that is neither live nor drafted (A18).
-    pub drafted: bool,
     /// When the newest of what it waits for came, counted from a snooze's
     /// end (Z2).
     latest: Timestamp,
@@ -138,7 +142,6 @@ impl PartialEq for Card {
             && self.ranked_at == other.ranked_at
             && self.priority == other.priority
             && self.live == other.live
-            && self.drafted == other.drafted
             && self.latest == other.latest
     }
 }
@@ -150,7 +153,6 @@ impl Card {
             named: claim.clone(),
             curve: claim.curve,
             latest: claim.latest,
-            drafted: claim.drafted,
             claim,
             ranked_at,
             priority,
@@ -677,13 +679,18 @@ impl Ranker {
                     }
                 }
             }
-            let Some((part, priority)) = address_parts
+            let Some((part, mut priority)) = address_parts
                 .iter()
                 .map(|part| (part, part.curve.priority(at)))
                 .max_by(|a, b| a.1.total_cmp(&b.1))
             else {
                 continue;
             };
+            // A18: what the user began and did not send presses harder,
+            // inside the curve: a boost, never a place of its own.
+            if address_parts.iter().any(|part| part.claim.drafted) {
+                priority += curve::DRAFT_BOOST;
+            }
             // S1: a skip holds the card out while it still shows what was
             // skipped; anything newer in it brings it back at once.
             if let Some(skip) = skip
@@ -696,7 +703,6 @@ impl Ranker {
             }
             let live = part.live_until(at);
             steps.extend(live);
-            let drafted = address_parts.iter().any(|part| part.claim.drafted);
             cards.push((
                 node,
                 Card {
@@ -706,15 +712,13 @@ impl Ranker {
                     ranked_at: at,
                     priority,
                     live: live.is_some(),
-                    drafted,
                     latest: part.latest,
                     order: 0,
                 },
             ));
         }
         // Live cards deal first, the newest first, so the card that just
-        // chimed is the one `space-j` deals (A7, N4). Then the cards the user
-        // began an answer to, so they finish it (A18). The rest deal highest
+        // chimed is the one `space-j` deals (A7, N4). The rest deal highest
         // priority first: waiting rises with age, so nothing starves (A1).
         // Each address makes one card, so no two cards tie.
         // The cards' keys are sorted apart from the cards, which then move
@@ -729,36 +733,27 @@ impl Ranker {
         let mut laid = vec![None; self.dealt.len()];
         let mut new = Vec::new();
         for (at, (node, card)) in cards.iter().enumerate() {
-            let key = (
-                card.live.then_some(card.latest),
-                card.drafted,
-                card.priority,
-                at,
-            );
+            let key = (card.live.then_some(card.latest), card.priority, at);
             match at_last[*node] {
                 usize::MAX => new.push(key),
                 last => laid[last] = Some(key),
             }
         }
-        let mut sorted: Vec<(Option<Timestamp>, bool, f64, usize)> =
+        let mut sorted: Vec<(Option<Timestamp>, f64, usize)> =
             laid.into_iter().flatten().chain(new).collect();
-        sorted.sort_by(
-            |(a_live, a_drafted, a_priority, a), (b_live, b_drafted, b_priority, b)| {
-                match (a_live, b_live) {
-                    (Some(a_latest), Some(b_latest)) => b_latest.cmp(a_latest),
-                    (Some(_), None) => Ordering::Less,
-                    (None, Some(_)) => Ordering::Greater,
-                    (None, None) => b_drafted
-                        .cmp(a_drafted)
-                        .then_with(|| b_priority.total_cmp(a_priority)),
-                }
-                .then_with(|| cards[*a].1.address().cmp(cards[*b].1.address()))
-            },
-        );
+        sorted.sort_by(|(a_live, a_priority, a), (b_live, b_priority, b)| {
+            match (a_live, b_live) {
+                (Some(a_latest), Some(b_latest)) => b_latest.cmp(a_latest),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => b_priority.total_cmp(a_priority),
+            }
+            .then_with(|| cards[*a].1.address().cmp(cards[*b].1.address()))
+        });
         let mut cards: Vec<Option<(usize, Card)>> = cards.into_iter().map(Some).collect();
         let mut cards: Vec<(usize, Card)> = sorted
             .into_iter()
-            .map(|(_, _, _, at)| cards[at].take().expect("each card sorts once"))
+            .map(|(_, _, at)| cards[at].take().expect("each card sorts once"))
             .collect();
         let number = HANDS.fetch_add(1, atomic::Ordering::Relaxed) + 1;
         let moves = self.order(&mut cards, number);

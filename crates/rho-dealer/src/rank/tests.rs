@@ -24,8 +24,8 @@ enum Said {
 /// One thing a stand-in source holds.
 struct Thread {
     posts: Vec<Post>,
-    /// The user's draft in it holds words.
-    drafted: bool,
+    /// The user's Draft in it holds words, which last changed then.
+    drafted: Option<Timestamp>,
 }
 
 struct Post {
@@ -93,7 +93,7 @@ impl World {
             address.clone(),
             Thread {
                 posts: Vec::new(),
-                drafted: false,
+                drafted: None,
             },
         );
         self.names.insert(address.clone(), name.into());
@@ -114,13 +114,17 @@ impl World {
         });
         // What the user sends is their draft, which empties.
         if from_user {
-            *drafted = false;
+            *drafted = None;
         }
     }
 
-    /// The user's draft in `address` comes to hold words, or none.
+    /// The user's Draft in `address` comes to hold other words, or none.
+    /// Words written after something said are written after it.
     fn drafts(&mut self, address: &Address, words: bool) {
-        self.things.get_mut(address).expect("a thread").drafted = words;
+        let at = self.marks.next_at(&self.now);
+        self.now = at;
+        let changed = words.then(|| self.at());
+        self.things.get_mut(address).expect("a thread").drafted = changed;
     }
 
     fn finishes(&mut self, address: &Address) {
@@ -264,6 +268,28 @@ impl World {
                 .iter()
                 .filter(|post| post.ask.is_some() && post.seq > seen)
                 .collect();
+            // A18: with nothing unread, Draft words alone are a card from
+            // when they last changed, until done is said after that.
+            let Some(newest) = unseen.last() else {
+                let Some(changed) = drafted
+                    .filter(|changed| facts.settled_at().is_none_or(|settled| settled < *changed))
+                else {
+                    continue;
+                };
+                let mut claim = Claim::new(
+                    address.clone(),
+                    Curve::Waiting {
+                        head_start: DRAFT_HEAD_START,
+                        since: changed,
+                    },
+                    CardKind::Draft,
+                    "draft",
+                );
+                claim.title = self.names[address].clone();
+                claim.drafted = true;
+                claims.push(Arc::new(claim));
+                continue;
+            };
             let (_, curve, reason) =
                 if let Some(ask) = unseen.iter().find(|post| post.ask == Some(true)) {
                     (
@@ -274,24 +300,17 @@ impl World {
                         },
                         CardKind::Waits,
                     )
-                } else if let Some(result) = unseen.last() {
+                } else {
                     (
-                        *result,
+                        *newest,
                         Curve::Waiting {
                             head_start: AGENT_BLOCKED_HEAD_START,
-                            since: result.at,
+                            since: newest.at,
                         },
                         CardKind::Waits,
                     )
-                } else {
-                    continue;
                 };
-            let mut claim = Claim::new(
-                address.clone(),
-                curve,
-                reason,
-                unseen.last().unwrap().seq.to_string(),
-            );
+            let mut claim = Claim::new(address.clone(), curve, reason, newest.seq.to_string());
             claim.title = self.names[address].clone();
             // What done reads through: the newest mail that mentions the
             // user, as the real source's newest version.
@@ -303,13 +322,13 @@ impl World {
                     .max()
                     .unwrap_or(0),
             );
-            claim.latest = unseen.last().unwrap().at;
+            claim.latest = newest.at;
             claim.spoke = posts
                 .iter()
                 .filter(|post| post.from_user)
                 .map(|post| post.at)
                 .max();
-            claim.drafted = *drafted;
+            claim.drafted = drafted.is_some();
             claims.push(Arc::new(claim));
         }
         // A note the user snoozed is a `🔒` local thread's reminder: a
@@ -500,46 +519,100 @@ fn a1_waits_rise_with_age_and_equal_ones_deal_by_address() {
     );
 }
 
-/// A waiting thread the user began an answer to deals ahead of every
-/// waiting card they have not touched, though those waited longer, and
-/// behind a live one. Sent or emptied, the draft leaves it to its wait.
+/// A waiting thread the user began an answer to presses
+/// [`DRAFT_BOOST`] harder than its wait: it deals ahead of an untouched
+/// card of the same weight, but behind one that has waited a day, and
+/// behind a live one. It is a boost, not a place in the deal. Sent or
+/// emptied, the draft leaves it to its wait.
 #[test]
-fn a18_a_drafted_thread_deals_ahead_of_untouched_waits() {
+fn a18_a_drafted_thread_weighs_more_and_has_no_place_of_its_own() {
     let mut w = world();
     let old = w.agent("old");
     w.asks(&old);
-    w.pass(hours(3));
-    let flaky = w.agent("flaky");
-    w.asks(&flaky);
+    w.pass(hours(24));
+    let b = w.agent("b");
+    let a = w.agent("a");
+    w.asks(&b);
+    w.asks(&a);
     w.pass(mins(10));
-    assert_eq!(w.hand(), "old · waits · 3.2h\nflaky · waits · 10m");
-    w.drafts(&flaky, true);
     assert_eq!(
         w.hand(),
-        "flaky · waits · 10m\nold · waits · 3.2h",
-        "the drafted card deals first, though it waited least"
+        "old · waits · 1d\nb · waits · 10m\na · waits · 10m"
     );
-    assert!(w.deal().cards[0].drafted);
-    // No bonus: drafted is a place in the deal, as live is.
-    assert!(close(w.priority(&flaky).unwrap(), 1.0 + 0.5 * 10.0 / 60.0));
-    // Two drafted cards deal by their wait between them.
-    w.drafts(&old, true);
-    assert_eq!(w.hand(), "old · waits · 3.2h\nflaky · waits · 10m");
-    w.drafts(&old, false);
+    w.drafts(&a, true);
+    assert_eq!(
+        w.hand(),
+        "old · waits · 1d\na · waits · 10m\nb · waits · 10m",
+        "the drafted card beats one of the same weight, not a day's wait"
+    );
+    assert_eq!(w.deal().cards[1].kind(), CardKind::Waits);
+    assert!(close(
+        w.priority(&a).unwrap() - w.priority(&b).unwrap(),
+        DRAFT_BOOST
+    ));
+    // The boost is half a day of waiting: an ask begun on after two hours
+    // deals behind one untouched for fifteen, and ahead of its own age.
+    w.drafts(&a, false);
+    w.pass(hours(13));
+    let c = w.agent("c");
+    w.asks(&c);
+    let d = w.agent("d");
+    w.asks(&d);
+    w.pass(hours(2));
+    w.drafts(&d, true);
+    assert!(close(
+        w.priority(&d).unwrap(),
+        AGENT_BLOCKED_HEAD_START + 1.0 + DRAFT_BOOST
+    ));
+    assert_eq!(
+        w.hand(),
+        "old · waits · 1.6d\nb · waits · 15.2h\na · waits · 15.2h\nd · waits · 2h\nc · waits · 2h",
+    );
     // A live card still deals first.
     let live = w.agent("live");
     w.writes_to(&live);
     w.pass(mins(1));
     w.asks(&live);
-    assert_eq!(
-        w.hand(),
-        "live · waits · now\nflaky · waits · 11m\nold · waits · 3.2h"
-    );
-    w.drafts(&flaky, false);
-    assert_eq!(
-        w.hand(),
-        "live · waits · now\nold · waits · 3.2h\nflaky · waits · 11m"
-    );
+    assert_eq!(w.top().as_deref(), Some("live"));
+}
+
+/// A thread with nothing unread whose Draft holds words is a card all
+/// the same, `draft`, from when its words last changed, pressing with the
+/// boost alone. Done puts it away with its words where they are, until
+/// they change; a snooze holds it as any card; a new ask in it is a wait
+/// again, boosted.
+#[test]
+fn a18_draft_words_alone_are_a_card() {
+    let mut w = world();
+    let quiet = w.agent("quiet");
+    w.finishes(&quiet);
+    w.done(&quiet);
+    assert_eq!(w.hand(), "");
+    w.drafts(&quiet, true);
+    assert_eq!(w.hand(), "quiet · draft · now");
+    assert_eq!(w.deal().cards[0].kind(), CardKind::Draft);
+    w.pass(hours(2));
+    assert!(close(
+        w.priority(&quiet).unwrap(),
+        DRAFT_HEAD_START + 1.0 + DRAFT_BOOST
+    ));
+    w.done(&quiet);
+    assert_eq!(w.hand(), "", "done settles the words as they are");
+    w.pass(mins(5));
+    assert_eq!(w.hand(), "");
+    w.drafts(&quiet, true);
+    assert_eq!(w.hand(), "quiet · draft · now", "other words deal again");
+    w.snooze(&quiet, hours(1));
+    assert_eq!(w.hand(), "");
+    w.pass(hours(1));
+    assert_eq!(w.hand(), "quiet · draft · now");
+    w.done(&quiet);
+    w.asks(&quiet);
+    assert_eq!(w.hand(), "quiet · waits · now");
+    assert!(close(
+        w.priority(&quiet).unwrap(),
+        AGENT_BLOCKED_HEAD_START + DRAFT_BOOST
+    ));
 }
 
 /// A drafted card is skipped like any other: `space-j` holds it out for
@@ -1304,18 +1377,13 @@ proptest::proptest! {
             // X1: one card per address.
             proptest::prop_assert_eq!(addresses(&hand).len(), hand.cards.len());
             // X6 and the deal order: every live card ahead of every card
-            // that is not, the newest first, then every drafted card
-            // (A18), and the rest highest priority first.
+            // that is not, the newest first, and the rest highest priority
+            // first, a drafted card's boost in its priority (A18).
             for pair in hand.cards.windows(2) {
                 proptest::prop_assert!(pair[0].live || !pair[1].live);
                 match (pair[0].live, pair[1].live) {
                     (true, true) => proptest::prop_assert!(pair[0].latest() >= pair[1].latest()),
-                    (false, false) => {
-                        proptest::prop_assert!(pair[0].drafted || !pair[1].drafted);
-                        if pair[0].drafted == pair[1].drafted {
-                            proptest::prop_assert!(pair[0].priority >= pair[1].priority);
-                        }
-                    }
+                    (false, false) => proptest::prop_assert!(pair[0].priority >= pair[1].priority),
                     _ => {}
                 }
             }
