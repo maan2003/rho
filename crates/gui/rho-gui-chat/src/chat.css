@@ -10,6 +10,11 @@
 
 /* thread: */
 .top-left .quiet { margin-left: 1ch; display: inline-block; }
+/* The thread a tangent hangs in, last: it takes only the room the rest
+   leave, and gives way before the tangent's own name. */
+.frame-heading > .hangs-in {
+  flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
 .marker.attention { color: var(--attention); }
 .chat-thread { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
 /* From the window's top through one row below the draft: scrolled, the

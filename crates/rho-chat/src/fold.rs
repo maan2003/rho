@@ -1000,6 +1000,17 @@ impl HostChat {
         Some(subject(opening.flatten().unwrap_or(message)))
     }
 
+    /// The name of the thread a tangent hangs in, the one whose screen
+    /// reads the message it hangs under: `None` for a root, and for an
+    /// agent's brief, which opens a thread of its own.
+    pub fn tangent_of(&self, id: MessageId) -> Option<String> {
+        let message = self.messages.get(&id)?;
+        let parent = message
+            .parent
+            .filter(|_| !matches!(message.voice, Voice::ToAgent(_)))?;
+        self.name(parent)
+    }
+
     pub fn thread(&self, id: MessageId) -> Option<Thread> {
         self.messages.get(&id)?;
         let mut path = Vec::new();
@@ -1964,6 +1975,11 @@ mod tests {
         assert_eq!(mail.name(id(2)).as_deref(), Some("Fixed it"));
         // A tangent no one named is called by its opening words.
         assert_eq!(mail.name(id(4)).as_deref(), Some("deeper"));
+        // A tangent hangs in the thread that reads its message, the
+        // nearest above it and not the root; a root hangs in none.
+        assert_eq!(mail.tangent_of(id(4)).as_deref(), Some("Fixed it"));
+        assert_eq!(mail.tangent_of(id(2)).as_deref(), Some("rho"));
+        assert_eq!(mail.tangent_of(id(1)), None);
         let thread = mail.thread(id(4)).unwrap();
         assert_eq!(
             thread.path,

@@ -436,6 +436,11 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             })
         }
     });
+    // The thread a host's tangent hangs in, quietly after its name.
+    let hangs_in = use_shown_memo(move || match which {
+        ThreadKey::Remote(id) => mailbox.read().chat(id.host)?.tangent_of(id.message),
+        ThreadKey::Unsent(_) | ThreadKey::Local(_) => None,
+    });
     // What the page is marked with, beside its name.
     // Drawn again each minute, so a snooze's marker goes when it ends;
     // read at the time of drawing, so an unsnooze, which ends it now,
@@ -1588,6 +1593,9 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 }
                 for (marker, tone) in markers() {
                     span { class: "marker {tone}", "{marker}" }
+                }
+                if let Some(hangs_in) = hangs_in() {
+                    span { class: "quiet hangs-in", "from · {hangs_in}" }
                 }
             }
             // The labels `f` shows over the page lie over its view, not in

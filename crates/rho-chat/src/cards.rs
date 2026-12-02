@@ -342,6 +342,7 @@ pub(crate) fn thread_claim(
     // view, so every ping in it now is settled at once.
     claim.seen = Seen::Topic(mail.newest_version().expect("the thread has unread mail").0);
     claim.title = chat.name(thread).unwrap_or_default();
+    claim.context = chat.tangent_of(thread).unwrap_or_default();
     claim.spoke = user_wrote.map(|wrote| unix(wrote.at.0));
     Some(claim)
 }
@@ -368,6 +369,7 @@ fn reminder_claim(
     };
     let mut claim = Claim::new(address, curve, CardKind::Waits, "snoozed");
     claim.title = chat.name(thread).unwrap_or_default();
+    claim.context = chat.tangent_of(thread).unwrap_or_default();
     claim.spoke = user_wrote.map(|wrote| unix(wrote.at.0));
     Some(claim)
 }
@@ -1795,6 +1797,11 @@ mod tests {
         let hand = w.deal();
         assert_eq!(*hand.cards[0].address(), w.address(reply));
         assert_eq!(unread_from(&hand.cards[0]), trigger);
+        // Its card says the thread it hangs in, the agent's, beside its own.
+        let hangs_in = w.chat.name(a).unwrap();
+        assert!(!hangs_in.is_empty());
+        assert_eq!(hand.cards[0].context(), hangs_in);
+        assert_ne!(hand.cards[0].title(), hangs_in);
         w.done(a);
         assert_eq!(w.deal().cards.len(), 1);
         w.done(reply);
@@ -2016,7 +2023,7 @@ mod tests {
         });
         w.others.push(other.chat);
         assert_eq!(labels(&w)[0], ["rho@lab", "flaky"]);
-        assert_eq!(w.hand(), "a · waits · now\nupdate · waits · now");
+        assert_eq!(w.hand(), "a · waits · now\na › update · waits · now");
     }
 
     #[test]

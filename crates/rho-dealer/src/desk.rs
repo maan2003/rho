@@ -1,7 +1,7 @@
 //! The Desk's rows: what waits in the hand, one line each, in the hand's
-//! order. A row is the card's subject, its exception when it is one, its
-//! thread's first label and how long it has waited. Seven rows show; the
-//! rest are named in one more line.
+//! order. A row is the card's subject and where it is, its exception when
+//! it is one, its thread's first label and how long it has waited. Seven rows
+//! show; the rest are named in one more line.
 
 use std::collections::HashSet;
 
@@ -17,6 +17,10 @@ const WAITING_LIMIT: usize = 7;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeskRow {
     pub subject: String,
+    /// Where the card is, quietly after its subject: the thread a
+    /// tangent hangs in, the hosts a model trouble holds up
+    /// ([`crate::Claim::context`]); empty for most.
+    pub context: String,
     /// `failed`, `away`, `draft`.
     pub tag: Option<Tag>,
     /// The first label the card's thread carries, as the window shows it:
@@ -120,6 +124,7 @@ pub fn desk_rows(hand: &Hand, now: Timestamp, away: impl Fn(&Address) -> bool) -
         .take(WAITING_LIMIT)
         .map(|card| DeskRow {
             subject: card.title().to_owned(),
+            context: card.context().to_owned(),
             tag: tag_of(card, away(card.address())),
             label: label_of(card),
             age: age_of(card, now),
@@ -193,7 +198,7 @@ mod tests {
     /// A row is the card's subject, its exception, its first label and
     /// how long it waited, each cell from its own part of the card: the
     /// age is the end of the card's words, never the words before it, and
-    /// the label is never the card's context.
+    /// the label is never the card's context, which goes with the subject.
     #[test]
     fn a_row_takes_each_cell_from_its_own_part_of_the_card() {
         let waits = card_as(4, CardKind::Waits, 180);
@@ -209,6 +214,7 @@ mod tests {
             .map(|row| {
                 (
                     row.subject.as_str(),
+                    row.context.as_str(),
                     row.tag_words(),
                     row.label.as_deref(),
                     row.age.as_str(),
@@ -219,13 +225,13 @@ mod tests {
             cells,
             [
                 // Cached from a host that is away.
-                ("idea 7", Some("away"), Some(":rho"), "7m"),
+                ("idea 7", "lab", Some("away"), Some(":rho"), "7m"),
                 // A wait is no exception.
-                ("idea 4", None, Some(":rho"), "3h"),
-                ("idea 5", Some("failed"), Some(":tide@lab"), "12m"),
+                ("idea 4", "lab", None, Some(":rho"), "3h"),
+                ("idea 5", "lab", Some("failed"), Some(":tide@lab"), "12m"),
                 // What needs the user is said as such; a card with no
                 // label says none.
-                ("idea 6", Some("needs you"), None, "9m"),
+                ("idea 6", "lab", Some("needs you"), None, "9m"),
             ]
         );
         // Each exception is in the colour of what it asks.
