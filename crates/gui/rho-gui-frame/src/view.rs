@@ -278,17 +278,18 @@ fn choice(
 
 /// `Places`' rows, as rho-gui drew them: each place's name, detail and
 /// word in a column every place shares, so they line up; a column no
-/// place fills takes no room. The columns are as wide as every row needs,
-/// not only the rows shown, so they stay where they are as the rows
-/// scroll: a row the grid lays out but does not show holds the longest
-/// names, details and words ([`Measure`]). Words found in a message or note
-/// take a row of two lines, its place over its line. A row is a grid row:
-/// its background is one cell across it, under its own cells.
+/// place fills takes no room. The word starts at three quarters of the
+/// row at least, so it stays put across queries with short names. The columns
+/// are as wide as every row needs, not only the rows shown, so they stay where
+/// they are as the rows scroll: a row the grid lays out but does not show holds
+/// the longest names, details and words ([`Measure`]). Words found in a message
+/// or note take a row of two lines, its place over its line. A row is a grid
+/// row: its background is one cell across it, under its own cells.
 fn places(answers: &[Answer], first: usize, chosen: usize) -> Element {
     let measure = Measure::of(answers);
     let mut columns = vec!["minmax(0, max-content)"];
     let detail_column = (!measure.details.is_empty()).then(|| {
-        columns.push("auto");
+        columns.push("minmax(0, max-content)");
         columns.len()
     });
     let word_column = (!measure.words.is_empty()).then(|| {
@@ -413,6 +414,9 @@ fn MeasureRow(
             for word in measure.words {
                 div { class: "frame-measure frame-measure-word", style: at(column), {marked(&word, &[])} }
             }
+            // The words start no further left than the last quarter of
+            // the row, whatever the names and details before them.
+            div { class: "frame-measure frame-measure-lead", style: "grid-row: {row}; grid-column: 1 / {column};" }
         }
     }
 }
@@ -1781,7 +1785,7 @@ mod tests {
             let height = inner.get_client_bounding_rect(measure).unwrap().height;
             (
                 words(".frame-places .frame-text"),
-                words(".frame-places .frame-measure"),
+                words(".frame-places .frame-measure:not(.frame-measure-lead)"),
                 height,
             )
         };
@@ -1797,6 +1801,83 @@ mod tests {
         assert_eq!(height, 0.0);
         assert_eq!(names.last().unwrap(), "Flaky clock away");
         assert_eq!(names[0], "Flaky clock");
+    }
+
+    /// A place's word (`local`, `:tide@lab`) starts at three quarters of
+    /// the row's room however short the names before it, so it stays put
+    /// across queries; only names and details longer than that push it
+    /// right.
+    #[test]
+    fn a_place_s_word_starts_at_three_quarters_of_the_row() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(window),
+            DocumentConfig {
+                viewport: Some(Viewport::new(1300, 850, 1.0, ColorScheme::Dark)),
+                // Words with widths: the window's own font.
+                font_ctx: Some(dioxus_native::build_single_font_ctx(include_bytes!(
+                    "../../rho-gui/assets/fonts/rho-font/RhoFont-Regular.ttf"
+                ))),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let frame: Frame = doc.vdom.in_scope(ScopeId::APP, consume_context);
+        let rows = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let place = |text: &str, detail: &str| crate::Answer {
+            text: text.to_owned(),
+            key: text.to_owned(),
+            word: "local".to_owned(),
+            shape: crate::Shape::Place {
+                detail: detail.to_owned(),
+                detail_marks: Vec::new(),
+                word_marks: Vec::new(),
+                waits: false,
+                away: false,
+            },
+            ..Default::default()
+        };
+        *rows.borrow_mut() = vec![place("Clock test plan", "Per-test clocks")];
+        doc.vdom.in_runtime(|| {
+            let rows = rows.clone();
+            frame.ask(
+                crate::Prompt::new("places:", move |_| rows.borrow().clone(), |_, _, _| {})
+                    .chooses_row(),
+            )
+        });
+        // The word's left edge, and where three quarters of the room is.
+        let at = |doc: &mut DioxusDocument| {
+            doc.poll(None);
+            let mut inner = doc.inner_mut();
+            inner.resolve(0.0);
+            let rect = |selector: &str| {
+                let id = inner.query_selector_all(selector).unwrap()[0];
+                inner.get_client_bounding_rect(id).unwrap()
+            };
+            let grid = rect(".frame-places");
+            let word = rect(".frame-places .frame-word");
+            (word.x, grid.x + 0.75 * (grid.width - 18.0))
+        };
+        let (word, quarter) = at(&mut doc);
+        assert!(
+            (word - quarter).abs() < 1.0,
+            "word at {word}, not {quarter}"
+        );
+        let long = "Run the nightly acceptance checks on main and send me the proof. ".repeat(3);
+        *rows.borrow_mut() = vec![place(&long, "waits · 25m")];
+        doc.vdom.in_runtime(|| {
+            let mut typed = doc
+                .vdom
+                .in_scope(ScopeId::APP, || use_context::<TypedLine>())
+                .0;
+            typed.set("r".to_owned());
+        });
+        let (pushed, _) = at(&mut doc);
+        assert!(
+            pushed > word + 20.0,
+            "a long name pushes it right: {pushed}, from {word}"
+        );
     }
 
     /// A long echo is cut short right of the notch mask, in the status

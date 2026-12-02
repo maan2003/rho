@@ -106,6 +106,11 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
    tall as nothing. */
 .frame-prompt .frame-places > div.frame-measure { height: 0; visibility: hidden; }
 .frame-prompt .frame-places .frame-measure-text { padding-left: 10px; }
+/* The columns before the words are together at least three quarters of
+   the room, so a place's word (`:tide@lab`, `local`) starts in the same
+   place whatever the query lists, unless longer names and details push
+   it right (the `2ch` is the gap before the words' column). */
+.frame-prompt .frame-places .frame-measure-lead { width: calc(var(--room) * 0.75 - 2ch); }
 .frame-prompt .frame-places .frame-keys { justify-self: end; padding-right: 8px; color: var(--quiet); }
 .frame-prompt .frame-places .frame-found-line { padding-left: calc(10px + 2ch); color: var(--quiet); overflow: hidden; text-overflow: ellipsis; }
 /* A screen's heading (`Heading`): from the sheet's edge to the band gap
