@@ -54,9 +54,10 @@ It writes these files:
 | `flow-deal-and-places.webm` | Desk, `space-j`, `space f` `watermark`, `enter`, `tab`. The script sends `ctrl-j`, because `rho wayland` cannot send `f20`, the key that `space-j` makes. |
 | `commands-kill-aliases.png` | In the long thread, `:kill` |
 | `commands-inline-arg.png` | `:model sol-medium` |
-| `idea-draft.png` | `ctrl-alt-m`, `ctrl-t` `tide@lab`, the words |
-| `idea-live-reply.png` | After `ctrl-enter`, the agent's question in the new thread |
-| `flow-commands-and-idea.webm` | The four captures above, as one recording |
+| `start-offers-workspace.png` | From the long thread, `alt-n`, then `:`: a blank Draft, with `tide@lab` offered first as a ghost |
+| `start-tokens-conflict.png` | `tab` takes `:tide@lab`, then `:rho :p`: `:tide@lab` teal, the second workspace `:rho` amber, `:p` plain |
+| `start-live-reply.png` | After the words and `enter`, the agent's question in the new thread |
+| `flow-commands-and-start.webm` | The captures from `commands-kill-aliases.png` on, as one recording |
 | `manifest.json` | For each capture: the screen, its state, the keys that led to it, the check, its SHA-256 and its time. Also the commit, the hosts, the thread ids and the timings. |
 
 The script stops with an error, and shows the end of the window log, when one of these occurs:

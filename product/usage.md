@@ -25,7 +25,7 @@ A usage chart is not a thread card: `space` in `NOR` offers `f` places and `u` u
 answers: How much allowance is left on each account, and when does it reset?
 shows:
 - `Chart`: its name and window in the title row (`usage  rate limit  7d`, with no line under it repeating them; the spending charts keep their totals line, such as `$3.20 estimated API cost · 12 requests`), then `design.Allowance row` for each account (marking each host's active account with `★`, Claude and GPT alike), or the spending totals and the models that contributed
-- `Chart`: the picture with valued marks at the left and named days below
+- `Chart`: the picture with valued marks at the left, each centred on its gridline (`100%` on the top one, `0%` on the bottom one), and named days below; the grid ends where the lit allowance row does, on the sheet's right edge, and each account has a hue of its own, in order cyan, amber, violet, lime, blue, emerald, so two accounts never read alike
 states:
 - empty: `no account has reported its allowance yet`, or `nothing spent in the last 7 days` (or 30); no empty picture
 - loading: `waiting for the agent hosts' answer`

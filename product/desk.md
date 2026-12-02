@@ -13,12 +13,12 @@ done when: the user knows what waits and can carry on where they left off, draft
 day: Know what wants them, and where they were.
 
 ## concept Desk
-decided: 2026-11-30 · keep the built simple view-only `92 ch` text list (NO cursor, NO row selection, NO ambient graphic widgets, NO draft stuck on Desk); top-left title row holds `desk · N wait` (plus quiet `· M skipped` when cards are skipped); row 1 is Card 1 with up to seven 1-line rows (`subject · optional failed/away tag · quiet :label · quiet right age`) + `and N more`; `i` opens a fresh unsent `chat.Thread`
+decided: 2026-12-02 · keep the built simple view-only `92 ch` text list (NO cursor, NO row selection, NO ambient graphic widgets, NO draft stuck on Desk); top-left title row holds `desk · N wait` (plus quiet `· M skipped` when cards are skipped), or `desk · quiet 45m` with no rows while `quiet` holds; never a recent place in `window.Places`; row 1 is Card 1 with up to seven 1-line rows (`subject · optional failed/away tag · quiet :label · quiet right age`) + `and N more`; `i` opens a fresh unsent `chat.Thread`
 purpose: give a calm, scannable glance of what wants the user, deal the top card on `space-j`, and jump straight into a fresh unsent thread on `i`.
 principle: the user comes back after lunch, glances at three waiting rows in a crisp view-only text list starting on row 1, and hits `space-j` to deal the first (or `i` to start a new thread).
-sees: in Desk's own top-left title row, `desk`, `N wait` (counted from local cache while hosts connect, and `reading…` until the cache has been read, or with an empty cache until each attached host has answered once or is away — never flashing a false `0 wait`), and quiet `· M skipped` when cards are temporarily skipped (`away` hosts and active dealer focus stay in the Top-Right Global Status Bar and are never repeated inside the Desk body); in a `92 ch` centered table whose left edge the title row shares, starting at row 1 after the `14 px` top gap (no subheader), up to seven 1-line tabular `deal.Card` rows in deal order (including locally cached waiting cards from away hosts), each showing subject (`🔒` prefix if local), optional exception tag (`failed` / `lost` / `stopped` / `needs you` in `failed`, `away` in `quiet`), right-aligned `quiet` primary `:label` (if any), and right-aligned `quiet` age, then `and N more · …` quietly below for the rest. Pure view-only glance — no cursor and no row selection.
+sees: in Desk's own top-left title row, `desk`, `N wait` (counted from local cache while hosts connect, and `reading…` until the cache has been read, or with an empty cache until each attached host has answered once or is away — never flashing a false `0 wait`), and quiet `· M skipped` when cards are temporarily skipped (`away` hosts and a label focus stay in the Top-Right Global Status Bar and are never repeated inside the Desk body); while `quiet` holds, `desk · quiet 45m` and an empty sheet instead, since quiet holds the backlog back here too; in a `92 ch` centered table whose left edge the title row shares, starting at row 1 after the `14 px` top gap (no subheader), up to seven 1-line tabular `deal.Card` rows in deal order (including locally cached waiting cards from away hosts), each showing subject (`🔒` prefix if local), quiet context after it when the card has one (`from · <parent subject>` for a tangent, `from · lab, ci` for a model's trouble, at most 40% of the subject cell), optional exception tag (`failed` / `lost` / `needs you` in `failed`, `away` or `draft` in `quiet`), right-aligned `quiet` primary `:label` (if any), and right-aligned `quiet` age, then `and N more · …` quietly below for the rest. Pure view-only glance — no cursor and no row selection.
 does:
-- open `tab` (or `open desk` in `window.Commands`): show the desk, as `window.Screen`
+- open `tab` (or `open desk` in `window.Commands`, or `desk` typed in `window.Places`): show the desk, as `window.Screen`. The desk never takes a slot among the recent places, so `space f` then `enter` flips between the last two places the user worked in, never back to the desk
 - deal `space-j` (`ctrl-j`), or click a row: open the top card in active dealer focus (or the clicked row)
 - prefix `space`: silent `window.Screen` prefix (`space f` places, `space u` undo — never card verdicts)
 - start a thread `i`: open a fresh unsent `chat.Thread` in Insert mode, as `chat.Start a thread`
@@ -31,16 +31,17 @@ rejected:
 - immediate deal on bare `space` on `Desk` · 2026-11-26 · broke `space f` on `Desk`; `space-j` already deals in one gesture, keeping `space` a uniform prefix everywhere
 
 ## screen Desk
-decided: 2026-11-30 · pure view-only `92 ch` simple text list starting on row 1 (`subject · optional failed/away tag · quiet :label · quiet age`, up to 7 rows + overflow); top-left title row holds `desk · N wait` (and quiet `· M skipped`); Top-Right Global Status Bar holds `away` hosts and active focus
+decided: 2026-12-02 · pure view-only `92 ch` simple text list starting on row 1 (`subject · optional failed/away tag · quiet :label · quiet age`, up to 7 rows + overflow); top-left title row holds `desk · N wait` (and quiet `· M skipped`), or `desk · quiet 45m` with no rows while `quiet` holds; Top-Right Global Status Bar holds `away` hosts and active focus
 answers: what needs the user now?
 shows:
-- top-left title row: `desk`, the global waiting count (`N wait`, counted from local cache while hosts connect; `reading…` before the cache is read, and with an empty cache until each attached host has answered once or is away), and quiet `· M skipped` when cards are skipped
-- `deal.Card` view-only tabular sheet (`92 ch`, starting on row 1 after the `14 px` top gap): up to seven 1-line waiting rows in deal order, each with subject, optional exception tag (`failed` or `needs you` in `failed`, `away` in `quiet`), right-aligned `quiet` primary `:label`, and right-aligned `quiet` age. The overflow sits quietly below (`and 2 more · :rho`).
+- top-left title row: `desk`, the global waiting count (`N wait`, counted from local cache while hosts connect; `reading…` before the cache is read, and with an empty cache until each attached host has answered once or is away), and quiet `· M skipped` when cards are skipped; `desk · quiet 45m`, the time quiet has left, while it holds
+- `deal.Card` view-only tabular sheet (`92 ch`, starting on row 1 after the `14 px` top gap): up to seven 1-line waiting rows in deal order, each with subject, quiet `from · …` context (a tangent's parent thread, a model trouble's hosts), optional exception tag (`failed` / `lost` / `needs you` in `failed`, `away` or `draft` in `quiet`; `draft` on a card that holds only the user's unsent words), right-aligned `quiet` primary `:label`, and right-aligned `quiet` age. The overflow sits quietly below (`and 2 more · :rho`).
 states:
 - empty: top-left title row reads `desk · 0 wait` once every attached host answers; calm empty sheet
 - loading: the title row reads `desk · reading…` until the local cache has been read; with cached cards it then counts from them, and for a host the cache holds nothing of (such as on first start) it keeps `reading…` until that host has answered once or is `away` or needs the user (never flashing a false `0 wait` while hosts connect), while `connecting` shows calmly in the Top-Right Global Status Bar
 - partial: waiting rows include locally cached cards from `away` hosts (marked calmly with `away` tag on those rows and `<host> away` once in the Top-Right Global Status Bar)
-- error: hosts that are `away` stay calm in the Top-Right Global Status Bar; hosts in `needs you` state (key touch / enrollment) surface in red in the Top-Right Global Status Bar and `list hosts`
+- error: hosts that are `away` stay calm in the Top-Right Global Status Bar; a host in `needs you` state (a missed security key touch, enrollment, a refused login, or another rho version) shows in red in the Top-Right Global Status Bar and is a `needs you` row here like any card (`lab needs a touch of your security key`, `hosts.Host`)
+- quiet: while dealer focus is `quiet`, the title row reads `desk · quiet 45m` and the sheet shows no waiting rows, so neither `tab` nor `space-j` puts the held backlog in front of the user; the rows come back when quiet ends
 - full: the view-only tabular waiting rows and quiet overflow line (no cursor)
 keys:
 - `space-j` (`ctrl-j`): deal the first card in focus, `deal.Card.deal`
@@ -65,10 +66,10 @@ want: see what asks for them without opening a thread
 so that: they can choose whether to answer, start a new thread, or carry on where they were
 steps:
 1. the user opens the `Desk` with `tab`, or lands on it on a cold return
-2. the user reads what waits (and sees calmly if cards are skipped, a host is away or connecting, or dealer focus is active)
+2. the user reads what waits (and sees calmly if cards are skipped, a host is away or connecting, or dealer focus is active; during `quiet`, only `desk · quiet 45m`)
 system: counts and ranks waiting cards (keeping locally cached cards from away hosts, hiding active skipped cards with a quiet count) without pretending `0 wait` while hosts are away or still connecting.
 user: whether to deal (`space-j`), click a row, start a new thread (`i`), or return (`tab` / `space f`).
-cases: nothing waits; more than seven cards; skipped cards held back; a cold return; one of two hosts is away; dealer focus is set to a label.
+cases: nothing waits; more than seven cards; skipped cards held back; a cold return; one of two hosts is away; dealer focus is set to a label; `quiet 45m` holding a backlog back; a host that needs a touch of the security key.
 
 ## rule a cold return opens the desk
 decided: 2026-11-28 · kept at 10m so returning after a chime lands on Desk where `space-j` always opens the chimed card instead of skipping the thread left on screen
