@@ -504,23 +504,15 @@ impl System for Chat {
 
     fn claims(&self, marks: &Marks) -> Option<Vec<Arc<Claim>>> {
         let mailbox = self.mailbox.read();
-        if !mailbox.is_read() {
+        let hosts = self.frame.hosts();
+        let answering = |host: HostId| {
+            hosts.iter().any(|view| {
+                view.id == host
+                    && matches!(Reach::of(&view.status), Reach::Online | Reach::Connecting)
+            })
+        };
+        if still_reading(&mailbox, answering) {
             return None;
-        }
-        // On a first start the copy is empty: until each host answers, or
-        // is away, `0 wait` would be false.
-        let unknown = mailbox.unknown_hosts();
-        if !unknown.is_empty() {
-            let hosts = self.frame.hosts();
-            let answering = |host: &HostId| {
-                hosts.iter().any(|view| {
-                    view.id == *host
-                        && matches!(Reach::of(&view.status), Reach::Online | Reach::Connecting)
-                })
-            };
-            if unknown.iter().any(answering) {
-                return None;
-            }
         }
         let mut claims = mailbox.claims(marks);
         claims.extend(self.locals.claims(marks));
@@ -1106,6 +1098,16 @@ pub(crate) fn use_mailbox() -> Signal<Mailbox> {
     })
 }
 
+/// Whether the Desk still says `reading…` rather than count: until the
+/// copy is read, and on a first start, while the copy holds no host's mail
+/// yet, until each host `answering` names has answered (`0 wait` would be
+/// false meanwhile). Once the copy holds any host's mail the Desk counts
+/// from it, and a host still connecting adds its cards when it answers.
+fn still_reading(mailbox: &Mailbox, answering: impl Fn(HostId) -> bool) -> bool {
+    !mailbox.is_read()
+        || (!mailbox.holds_mail() && mailbox.unknown_hosts().into_iter().any(answering))
+}
+
 #[cfg(test)]
 mod tests {
     use rho_agent_types::{
@@ -1440,6 +1442,32 @@ mod tests {
             records,
         });
         (dir, mailbox)
+    }
+
+    /// On a first start the Desk reads while a host that answers has not
+    /// yet; once the copy holds any host's mail it counts from that, though
+    /// another host the copy holds nothing of still connects (the
+    /// `iroh via security key` host that took 30 s to give up on each
+    /// reconnect, blanking the Desk throughout).
+    #[test]
+    fn a_warm_copy_counts_while_an_empty_host_connects() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = rho_db::client::open(dir.path()).unwrap();
+        let (mut cold, _events) = Mailbox::open(db).unwrap();
+        cold.streams(HostId(1), "kelp", None, &Link::detached());
+        assert!(cold.is_read());
+        assert!(
+            still_reading(&cold, |_| true),
+            "kelp connects on a first start"
+        );
+        assert!(!still_reading(&cold, |_| false), "kelp is away");
+        let (_dir, mut warm) = mailbox(vec![posted(2, None, From::User, "clock drift")]);
+        warm.streams(HostId(1), "kelp", None, &Link::detached());
+        assert_eq!(warm.unknown_hosts(), [HostId(1)]);
+        assert!(
+            !still_reading(&warm, |host| host == HostId(1)),
+            "lab's mail counts while kelp connects"
+        );
     }
 
     /// `new thread` opens blank from anywhere, remembering the host's

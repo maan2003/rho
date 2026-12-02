@@ -756,6 +756,12 @@ impl Mailbox {
         self.chat(endpoint).is_some_and(|chat| chat.head >= head)
     }
 
+    /// Whether the copy holds any host's mail: false only on a first
+    /// start, before any host's log has come in.
+    pub fn holds_mail(&self) -> bool {
+        self.logs.values().any(|chat| chat.head > ChatSeq::ZERO)
+    }
+
     /// The attached hosts the copy holds nothing of yet, as on a first
     /// start, whose logs have not caught up since ([`Self::caught_up`]):
     /// what waits on them is not known until they answer.
