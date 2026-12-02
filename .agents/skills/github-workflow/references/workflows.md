@@ -83,3 +83,18 @@ Poll active checks until completion and report failures or unresolved checks.
   `actions.download_workflow_run_logs(run_id)` returns ZIP bytes.
 - Approved reruns: `actions.re_run_job_for_workflow_run(job_id)`,
   `actions.re_run_workflow_failed_jobs(run_id)`, or `actions.re_run_workflow(run_id)`.
+
+## Workflow dispatch
+
+Approved dispatches name the workflow by its file and a branch:
+```python
+await api.actions.create_workflow_dispatch(
+    "release-edge.yml", ref="BRANCH", inputs={...}, return_run_details=True)
+```
+Octo dispatches only a workflow whose file on the default branch has the line
+`# rho: agents may dispatch`, and only at a ref where that file is unchanged.
+Refusals say which: unmarked on the default branch (ask the repository's
+maintainers; do not add the line in your own PR to dispatch it), or changed on
+your branch (dispatch from a branch whose workflow file matches the default
+branch). Numeric workflow ids are refused. Find the run with
+`actions.list_workflow_runs(workflow_id, branch=BRANCH)` or the returned run id.

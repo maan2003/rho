@@ -4,8 +4,8 @@ Based on [ghapi](https://github.com/AnswerDotAI/ghapi) 2.1.5,
 [`81b28a5`](https://github.com/AnswerDotAI/ghapi/commit/81b28a5325b311e9878a676a57fef801093242f6)
 (Apache-2.0; see `LICENSE`).
 
-`gh_spec.json` contains complete, unmodified upstream metadata for 133 REST
-operations: 91 reads and 42 writes. It also defines Octo-only
+`gh_spec.json` contains complete, unmodified upstream metadata for 134 REST
+operations: 91 reads and 43 writes. It also defines Octo-only
 `pulls.review_decision`, `pulls.set_draft`, and `pulls.merge_queue_entry`
 helpers backed by fixed, typed GraphQL operations.
 
@@ -14,7 +14,8 @@ issue labels/assignees/field values/dependencies/sub-issues, and reactions
 on issues and issue/review comments. Reads also cover repository discovery,
 metadata, contents, commits/comparisons, branches/tags, Git objects/refs,
 releases/assets metadata, and workflow/run/attempt/artifact metadata.
-Actions writes remain limited to the three existing CI reruns.
+Actions writes are the three CI reruns and workflow dispatch of workflows
+their repository marks for agents.
 
 REST reads and writes use the selected metadata as an explicit method/path-template
 allowlist. Octo forwards query parameters and request bodies unchanged and relays
@@ -32,13 +33,42 @@ reviewed head with `sha`. Branches that require a merge queue take
 `merge_async(..., merge_action="merge_queue")`; `pulls.merge_queue_entry`
 reads the queued state and position. Head-branch updates and review dismissal remain excluded.
 Generic GraphQL, Git/ref/content writes,
-repository administration, credential operations, workflow dispatch/deployment,
+repository administration, credential operations, deployments,
 issue locking/pinning/suggestion moderation, and label/milestone administration
 are not exposed. `issues.update` still supports milestone assignment.
 Artifact/release/archive downloads requiring additional redirect handling
 are not exposed; existing Actions job/run log downloads remain available.
 API availability does not authorize a live write: agents still need the user's
 specific approval.
+
+## Workflow dispatch
+
+`actions.create_workflow_dispatch(workflow_id, ref=..., inputs=...)` is in the
+metadata, but Octo serves it from its own handler; the generic allowlist never
+forwards it. A repository's maintainers let agents dispatch a workflow by
+adding this exact line, unindented, to its file on the default branch:
+
+```yaml
+# rho: agents may dispatch
+```
+
+The mark lives in the workflow because the repository owns the fact, and its
+normal review guards it. Octo refuses unless:
+
+- `workflow_id` is the file name in `.github/workflows` (`release-edge.yml`,
+  letters, digits, `.`, `_` and `-`, ending `.yml` or `.yaml`), not a numeric id;
+- the body is a JSON object with a string `ref`;
+- the file on the default branch has the line; and
+- the file at `ref` is the same blob, so a branch can neither mark a workflow
+  nor change the one it dispatches.
+
+Each refusal names the file and the branch or ref at fault. The workflow file is
+pinned, but the scripts, local actions and reusable workflows it runs come from
+`ref`. A marked workflow that holds secrets runs code from the agent's branch
+with them, as same-repository `pull_request` CI does. Mark only workflows whose
+secrets you accept on an agent branch; leave store uploads and production
+releases unmarked. Octo checks the ref, then dispatches by name, so a push to
+the ref between the two can still change what runs.
 
 `core.py` retains upstream operation generation, response decoding,
 owner/repo overrides, and `pr_status`/`check_status` presentation.
