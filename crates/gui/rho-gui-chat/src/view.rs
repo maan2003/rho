@@ -345,9 +345,11 @@ impl ThreadView {
         let chat = mailbox.chat(id.host)?;
         let name = chat.name(id.message)?;
         let place = |message: MessageId| (message != id.message, message);
+        let agent_thread = chat.agent_only(id.message);
         let shown = |mail: &&Message| {
             mail.revision != Revision::Deleted
                 && (mail.id == id.message || mail.parent == Some(id.message))
+                && (agent_thread || mail.to_user())
         };
         let was = (self.voices.since().copied(), self.voices.several());
         // The messages whose voice may have moved; `None` for every one.
@@ -809,8 +811,17 @@ fn logged(chat: &HostChat, thread: ThreadId, mail: &Message, voice: Option<Strin
 /// The tangent that starts at `mail`. The messages under the message a
 /// thread opens with are the thread itself, not a tangent.
 fn tangent(chat: &HostChat, thread: ThreadId, mail: &Message) -> Option<Tangent> {
-    let under = chat.children(Some(mail.id));
-    if mail.id == thread.message || under.is_empty() {
+    let agent_thread = chat.agent_only(thread.message);
+    let messages = chat
+        .children(Some(mail.id))
+        .iter()
+        .filter(|child| {
+            chat.message(**child).is_some_and(|child| {
+                child.revision != Revision::Deleted && (agent_thread || child.to_user())
+            })
+        })
+        .count();
+    if mail.id == thread.message || messages == 0 {
         return None;
     }
     Some(Tangent {
@@ -819,7 +830,7 @@ fn tangent(chat: &HostChat, thread: ThreadId, mail: &Message) -> Option<Tangent>
             message: mail.id,
         }),
         name: chat.name(mail.id).unwrap_or_default(),
-        messages: under.len(),
+        messages,
     })
 }
 
@@ -1573,6 +1584,13 @@ mod tests {
             .unwrap();
         assert!(view.reading());
         let all = ids(&whole(&mailbox));
+        // Agent-to-agent messages (Voice::ToAgent, seq % 11 == 0) never
+        // appear in a user thread.
+        assert!(
+            all.iter()
+                .all(|&seq| seq < 4 || seq % 5 == 0 || seq % 7 == 0 || seq % 11 != 0),
+            "agent-to-agent mail leaked into thread: {all:?}"
+        );
         let newest = ids(&first);
         assert!(
             !newest.is_empty() && newest.len() < all.len() && all.ends_with(&newest),
