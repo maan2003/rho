@@ -3,7 +3,7 @@ use blitz_dom::CopyStyleGetters;
 use blitz_dom::{BaseDocument, NodeId, node::TextBrush};
 use kurbo::{Affine, Rect};
 use parley::{
-    Affinity, Cursor, GlyphRun, InlineBoxKind, Layout, Line, PositionedLayoutItem, Selection,
+    Affinity, Cluster, Cursor, GlyphRun, InlineBoxKind, Layout, Line, PositionedLayoutItem, Selection,
 };
 use peniko::Fill;
 use std::sync::Arc;
@@ -517,7 +517,7 @@ pub(crate) fn overflow_cuts(
 ) -> Vec<OverflowCut> {
     let cut = end - marker_width;
     let mut cuts = Vec::new();
-    for line in layout.lines() {
+    for (line_index, line) in layout.lines().enumerate() {
         let mut content_end = f32::NEG_INFINITY;
         let mut hidden_from = None;
         let mut hidden_boxes = Vec::new();
@@ -559,10 +559,20 @@ pub(crate) fn overflow_cuts(
         // Content that only reaches the cut fits, and the marker isn't needed. Neither is it for
         // content that passes the edge by rounding error only, as in a box as wide as its text.
         const SLACK: f32 = 1.0 / 64.0;
-        let Some(x) = hidden_from.filter(|_| content_end > end + SLACK) else {
+        let Some(mut x) = hidden_from.filter(|_| content_end > end + SLACK) else {
             continue;
         };
         let metrics = line.metrics();
+        // The marker follows the last letter kept, not the spaces after it: `word…`, not `word …`
+        let middle = (metrics.block_min_coord + metrics.block_max_coord) / 2.0;
+        let mut kept = Cluster::from_point(layout, x + SLACK, middle)
+            .and_then(|(hidden, _)| hidden.previous_visual());
+        while let Some(space) = kept.filter(|kept| {
+            kept.path().line_index() == line_index && kept.is_space_or_nbsp()
+        }) {
+            x -= space.advance();
+            kept = space.previous_visual();
+        }
         cuts.push(OverflowCut {
             x: x as f64,
             top: metrics.block_min_coord as f64,

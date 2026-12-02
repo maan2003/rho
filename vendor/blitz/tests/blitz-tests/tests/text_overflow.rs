@@ -101,6 +101,17 @@ fn an_overflowing_line_ends_in_an_ellipsis_inside_the_box() {
 }
 
 #[test]
+fn the_ellipsis_follows_the_last_letter_kept_not_the_spaces_after_it() {
+    // Kept as typed, the spaces run past the edge, and the cut falls among them
+    let spaced = format!("H{}H", " ".repeat(30));
+    let ellipsed = render(&format!("{ELLIPSED}; white-space:pre"), &spaced);
+    assert!(ends_in_dots(&ellipsed));
+    // One letter and the dots: a 40px `H` and `…` are each under 40px wide
+    let right = red_pixels(&ellipsed).iter().map(|&(x, _)| x).max().unwrap();
+    assert!(right < 90, "the dots end at x = {right}");
+}
+
+#[test]
 fn a_line_that_fits_is_not_cut() {
     assert!(render(ELLIPSED, "HHH") == render(CLIPPED, "HHH"));
 }

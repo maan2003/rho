@@ -168,6 +168,7 @@ pub fn summary(text: &str) -> String {
     let first = lines.next().unwrap_or_default();
     let mut kept: String = first.chars().take(SUMMARY).collect();
     if kept.len() < first.len() || lines.next().is_some() {
+        kept.truncate(kept.trim_end().len());
         kept.push('…');
     }
     kept
@@ -690,6 +691,19 @@ mod tests {
 
     /// A subagent's prompt is a long JSON string: the line says its first
     /// line and its payload holds every line as written, unescaped.
+    #[test]
+    fn a_cut_summary_has_no_space_before_its_ellipsis() {
+        // The 160th character is the space after `acceptance`
+        let text = format!("{} acceptance checks", "x".repeat(SUMMARY - 12));
+        assert_eq!(&text[SUMMARY - 1..SUMMARY], " ");
+        assert!(
+            summary(&text).ends_with("acceptance…"),
+            "{}",
+            summary(&text)
+        );
+        assert_eq!(summary("first line \nsecond"), "first line…");
+    }
+
     #[test]
     fn a_line_expands_to_its_whole_payload_not_its_summary() {
         let lead = agent(1);

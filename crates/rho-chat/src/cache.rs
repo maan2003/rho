@@ -705,6 +705,7 @@ fn preview(text: &str) -> String {
     let line = lines.next().unwrap_or_default();
     let mut result = line.chars().take(100).collect::<String>();
     if result.len() < line.len() || lines.next().is_some() {
+        result.truncate(result.trim_end().len());
         result.push('…');
     }
     result
