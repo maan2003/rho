@@ -60,7 +60,6 @@ use std::time::Duration;
 use dioxus_native::prelude::dioxus_html::input_data::keyboard_types::NamedKey;
 use dioxus_native::prelude::{dioxus_vdom, *};
 use jiff::Zoned;
-use lefts::Lefts;
 use rho_agent_hosts::hosts::Reach;
 use rho_agent_types::{Address, AgentId, EndpointId, MessageVersion};
 use rho_agents_client::AgentMap;
@@ -84,7 +83,7 @@ use rho_gui_frame::{
     Behaviour, CardHere, Command, Dealt, Frame, Heading, Keyed, Mode, Newest, Prompt, ScreenProps,
     SearchPoint, Windowed, use_frame, use_here, use_list_window, use_screen, use_shown_memo,
 };
-use rho_gui_reading::{Focus, Left, Quote, Reader, SearchEnd, use_reader};
+use rho_gui_reading::{Focus, Quote, Reader, SearchEnd, use_reader};
 use rho_ledger::attention::{Said, Write};
 use rho_local::EntryId;
 
@@ -97,15 +96,10 @@ use crate::{deliver, local, use_mailbox};
 pub(crate) mod commands;
 pub(crate) mod flashes;
 pub(crate) mod in_place;
-pub(crate) mod lefts;
 mod listing;
 
 use commands::{DROP_IMAGES, FORK_THREAD, QUOTE_MESSAGE, SEND_MESSAGE, WRITE_REPLY_AGAIN};
 use in_place::{Rewrite, Rewriting, Saved};
-
-/// How long the reader rests in a thread before where it is is kept
-/// across a restart ([`lefts`]).
-const SETTLE: Duration = Duration::from_secs(1);
 
 /// How long a reply reads as sent before it turns quiet, while the host
 /// does not have it yet (`design.slow send`).
@@ -186,14 +180,6 @@ impl Writing {
             });
         }
     }
-}
-
-/// How far a thread read when the user last had it in view, and whether
-/// they still do.
-#[derive(Clone, Copy)]
-struct Viewed {
-    through: u64,
-    shown: bool,
 }
 
 /// What a thread's Draft holds, as the mailbox keeps it for its zone.
@@ -818,113 +804,33 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             seen_through.set(Some(*through));
         }
     });
-    // `chat.Thread.open`: brought back into view after news, the thread
-    // opens at the draft; otherwise as the reader left it, even when its
-    // screen went in between.
-    let lefts = use_hook(move || frame.published::<Lefts>());
-    // How often the reader scrolled, for where it is to be kept as it
-    // settles.
-    let mut scrolls = use_signal(|| 0_u64);
-    let mut viewed = use_signal(|| None::<Viewed>);
-    // Hidden, the page is not laid out and loses its scroll: where the
-    // reader was as it hid, to be back there.
-    let mut hid = use_hook(|| CopyValue::new(None::<Left>));
+    // `chat.Thread.open`: unless jumping to a full-text match from Places,
+    // a thread opens at the top on its draft, with the newest message right
+    // below it.
+    let mut was_in_view = use_hook(|| CopyValue::new(false));
     use_effect(move || {
         let shown = here.shown();
-        let Some(through) = opened.read().as_ref().map(|(_, _, through)| *through) else {
-            return;
-        };
-        let before = *viewed.peek();
-        if !shown {
-            if let Some(before) = before.filter(|before| before.shown) {
-                let left = reader.left();
-                if let Some(lefts) = lefts {
-                    lefts.keep(frame, which, before.through, left.clone());
-                }
-                hid.set(Some(left));
-                viewed.set(Some(Viewed {
-                    shown: false,
-                    ..before
-                }));
-            }
+        if opened.read().is_none() {
             return;
         }
-        viewed.set(Some(Viewed {
-            through,
-            shown: true,
-        }));
+        let before = *was_in_view.peek();
+        was_in_view.set(shown);
+        if !shown || before {
+            return;
+        }
         // A line to land on comes first.
         if here.at.peek().is_some() {
             return;
         }
-        let left = || lefts.and_then(|lefts| lefts.get(which));
-        // A thread opens on its draft at the top (with the newest message
-        // right below it), unless returning with no unseen news.
-        match before {
-            None => match left() {
-                Some((seen, left)) if seen == through => reader.back(left),
-                _ => reader.leave(),
-            },
-            // Brought back into view after news, from a deal or Places,
-            // it opens at the top on its draft, with the newest message
-            // visible right below it.
-            Some(before)
-                if !before.shown
-                    && (before.through != through || frame.unseen(&which.address())) =>
-            {
-                hid.set(None);
-                reader.leave();
-            }
-            Some(before) if !before.shown => {
-                if let Some(left) = hid.write().take() {
-                    reader.back(left);
-                }
-            }
-            Some(_) => {}
-        }
+        reader.leave();
     });
     // Mail that lands or grows above the window, scrolled, leaves the
     // window on what it showed (`chat.new messages land below the
     // draft`).
     use_effect(move || {
         opened.read();
-        let shown = viewed.peek().is_some_and(|viewed| viewed.shown);
-        if shown && !reader.at_top() {
+        if *was_in_view.peek() && !reader.at_top() {
             reader.hold();
-        }
-    });
-    // In view, where the reader is is kept as it settles, a moment after
-    // its focus or scroll last moved, so a restart finds it there too.
-    use_effect(move || {
-        let (_, scrolled) = (reader.focus(), scrolls());
-        let Some(lefts) = lefts else {
-            return;
-        };
-        let settle = frame
-            .runtime()
-            .spawn(async { tokio::time::sleep(SETTLE).await });
-        spawn(async move {
-            let _ = settle.await;
-            // Scrolled since, the later scroll keeps it.
-            if *scrolls.peek() != scrolled {
-                return;
-            }
-            if let Some(viewed) = viewed.peek().filter(|viewed| viewed.shown) {
-                lefts.keep(frame, which, viewed.through, reader.left());
-            }
-        });
-    });
-    use_drop(move || {
-        let (Some(lefts), Some(viewed)) = (lefts, *viewed.peek()) else {
-            return;
-        };
-        // Hidden, the page lost its scroll: where it was as it hid.
-        let left = match viewed.shown {
-            true => Some(reader.left()),
-            false => hid.peek().clone(),
-        };
-        if let Some(left) = left {
-            lefts.keep(frame, which, viewed.through, left);
         }
     });
     // What a label picks in the thread's page (`f`, `chat.Thread` keys):
@@ -1622,7 +1528,6 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                     onscroll: move |event: ScrollEvent| {
                         window.scrolled(event.scroll_top());
                         reader.scrolled(event.scroll_top());
-                        *scrolls.write() += 1;
                     },
                     onresize: move |event: Event<ResizeData>| {
                         if let Ok(size) = event.get_content_box_size() {

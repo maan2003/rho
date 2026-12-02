@@ -104,7 +104,6 @@ pub fn make(frame: Frame, Reading { mailbox, logs }: Reading) -> Rc<dyn System> 
     frame.publish(rho_gui_frame::ModelStuck(Memo::new(move || {
         mailbox.read().stuck()
     })));
-    frame.publish(thread::lefts::Lefts::load(&frame.db()));
     frame.publish(thread::Writing::default());
     let rows = Rc::new(RefCell::new(Rows::default()));
     let pumped = rows.clone();
