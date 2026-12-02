@@ -7,8 +7,8 @@ use reqwest::{Client, Url};
 pub type TokenProvider = Arc<dyn Fn() -> Result<String> + Send + Sync>;
 
 /// The header that names the agent a request comes from, as its tool found
-/// it in `$RHO_AGENT_ID`. Agents are not sandboxed, so it names the asker;
-/// it proves nothing.
+/// it in `$RHO_AGENT_ID` (or, in a notebook, `_rho.current_agent()`). Agents
+/// are not sandboxed, so it names the asker; it proves nothing.
 pub const AGENT_HEADER: &str = "x-rho-agent";
 
 /// What a request does to a repository, as the host's [`Gate`] weighs it.

@@ -9,6 +9,7 @@ from datetime import datetime
 from dataclasses import replace
 import os
 import stat
+import sys
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -33,12 +34,29 @@ def print_summary(method, url, kwargs):
 _binary_cts = ('octet-stream', 'zip', 'gzip', 'tar', 'image/', 'audio/', 'video/')
 
 
+def _agent_id():
+    "The agent making this request: the notebook's current agent, or `$RHO_AGENT_ID`."
+    rho = sys.modules.get('_rho')
+    if rho is not None:
+        current = getattr(rho, 'current_agent', None)
+        agent = current() if callable(current) else None
+        if agent: return agent
+    return os.environ.get('RHO_AGENT_ID') or None
+
+
 class GhTransport(AsyncTransport):
     "Async transport converting JSON responses to `AttrDict`s and tracking rate-limit and response headers."
     def __init__(self, debug=None, limit_cb=None, **kwargs):
         super().__init__(**kwargs)
         self.debug,self.limit_cb,self.limit_rem = debug,limit_cb,5000
         self.recv_hdrs = {}
+
+    def _headers(self, headers=None):
+        merged = super()._headers(headers)
+        if not any(k.lower() == 'x-rho-agent' for k in merged):
+            agent = _agent_id()
+            if agent: merged['x-rho-agent'] = agent
+        return merged
 
     @staticmethod
     def _decode(resp):

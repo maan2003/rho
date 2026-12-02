@@ -211,7 +211,7 @@ impl MainPushes {
                 GitAccess::Reach => Ok(()),
                 GitAccess::Protected => Err(format!(
                     "{MAIN_PUSH_REFUSED}, which only an agent's workset can hold: \
-                     run this in an agent's shell"
+                     run this in an agent's shell or notebook"
                 )),
             };
         };

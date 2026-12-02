@@ -4,6 +4,7 @@ import inspect
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -935,6 +936,86 @@ class OctoGhApiTest(unittest.IsolatedAsyncioTestCase):
                 ],
             )
             self.assertTrue(all("authorization" not in headers for _, _, _, headers in requests))
+
+    async def test_agent_header_from_notebook_context_and_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            seen = []
+
+            async def serve(reader, writer):
+                method, path, _ = (await reader.readline()).decode().split()
+                headers = {}
+                while line := (await reader.readline()).decode().strip():
+                    key, value = line.split(":", 1)
+                    headers[key.lower()] = value.strip()
+                length = int(headers.get("content-length", 0))
+                if length:
+                    await reader.readexactly(length)
+                seen.append((method, path, headers.get("x-rho-agent")))
+                payload = b'{"merged": true}'
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + f"Content-Length: {len(payload)}\r\n\r\n".encode()
+                    + payload
+                )
+                await writer.drain()
+                writer.close()
+
+            server = await asyncio.start_unix_server(serve, directory + "/octo.sock")
+            try:
+                async with server:
+                    # Neither _rho nor RHO_AGENT_ID: header omitted.
+                    with patch.dict(os.environ, {"RHO_RUNTIME_DIR": directory}, clear=False):
+                        os.environ.pop("RHO_AGENT_ID", None)
+                        api = GhApi("acme", "widget")
+                        await api.pulls.merge(17, merge_method="merge")
+
+                    # Subprocess fallback via RHO_AGENT_ID.
+                    with patch.dict(
+                        os.environ,
+                        {"RHO_RUNTIME_DIR": directory, "RHO_AGENT_ID": "00envagent11"},
+                        clear=False,
+                    ):
+                        await api.pulls.merge(17, merge_method="merge")
+
+                    # Notebook _rho.current_agent() overrides env and tracks each call.
+                    active = {"id": "00nbagent001"}
+
+                    class FakeRho:
+                        @staticmethod
+                        def current_agent():
+                            return active["id"]
+
+                    with (
+                        patch.dict(
+                            os.environ,
+                            {"RHO_RUNTIME_DIR": directory, "RHO_AGENT_ID": "00envagent11"},
+                            clear=False,
+                        ),
+                        patch.dict(sys.modules, {"_rho": FakeRho}),
+                    ):
+                        await api.pulls.merge(17, merge_method="merge")
+                        active["id"] = "00nbagent002"
+                        await api.pulls.merge_async(17, merge_method="rebase", merge_action="merge_queue")
+                        # Explicit caller header is preserved.
+                        await api.pulls.get(17, headers_={"X-Rho-Agent": "00explicit99"})
+                        # When current_agent() is None, falls back to RHO_AGENT_ID.
+                        active["id"] = None
+                        await api.pulls.get(17)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+            self.assertEqual(
+                seen,
+                [
+                    ("PUT", "/repos/acme/widget/pulls/17/merge", None),
+                    ("PUT", "/repos/acme/widget/pulls/17/merge", "00envagent11"),
+                    ("PUT", "/repos/acme/widget/pulls/17/merge", "00nbagent001"),
+                    ("PUT", "/repos/acme/widget/pulls/17/merge-async", "00nbagent002"),
+                    ("GET", "/repos/acme/widget/pulls/17", "00explicit99"),
+                    ("GET", "/repos/acme/widget/pulls/17", "00envagent11"),
+                ],
+            )
 
 
 
