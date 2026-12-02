@@ -836,7 +836,7 @@ fn done_below_a_stuck_draft_says_the_newer_message_still_waits() {
     window.done();
     assert_eq!(
         window.echoed().as_deref(),
-        Some("done: ask · a newer message still waits")
+        Some("a newer message still waits · done: ask")
     );
     assert_eq!(window.read_through("ask"), Some(5));
 

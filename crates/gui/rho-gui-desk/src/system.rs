@@ -693,7 +693,8 @@ impl Desk {
         let waited = self.waiting(address);
         let called = self.called(address);
         // Done reads only what the column showed: a message below a stuck
-        // draft (`↑ new`) still waits, and the echo says so.
+        // draft (`↑ new`) still waits, and the echo says so first, so a
+        // cut takes the name.
         let unseen = matches!(verdict, Verdict::Done) && self.frame.unseen(address);
         let seen = self.read_through(address, waited.unwrap_or(Seen::Whole));
         let fact = Attention::fact(address, &verdict, seen);
@@ -704,7 +705,7 @@ impl Desk {
             .said
             .push(Said::facts(verb.clone(), address.clone(), takeback));
         let said = match unseen {
-            true => format!("{verb}: {called} · a newer message still waits"),
+            true => format!("a newer message still waits · {verb}: {called}"),
             false => format!("{verb}: {called}"),
         };
         if matches!(verdict, Verdict::Unmute) || waited.is_none() {

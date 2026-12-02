@@ -176,17 +176,18 @@ async fn tell(frame: Frame, mut mailbox: Signal<Mailbox>) {
 }
 
 /// What the echo line says of something the host refused: a start, or a
-/// reply, which names its thread, as the user may be anywhere by then
-/// (`not sent` in the thread itself).
+/// reply, which names its thread last, as the user may be anywhere by
+/// then (`not sent` in the thread itself): what happened comes first, so
+/// a cut takes the name.
 fn refused_echo(mailbox: &Mailbox, what: Sent, reason: &str) -> String {
     let reason = rho_agent_types::one_line(reason);
     match what {
         Sent::Unsent(_) => format!("not started: {reason}"),
         Sent::Reply(thread) => {
-            let name = (mailbox.chat(thread.host))
-                .and_then(|chat| chat.name(thread.message))
-                .unwrap_or_else(|| "its thread".to_owned());
-            format!("reply not sent to {name}: {reason}")
+            match (mailbox.chat(thread.host)).and_then(|chat| chat.name(thread.message)) {
+                Some(name) => format!("reply not sent: {reason} · {name}"),
+                None => format!("reply not sent: {reason}"),
+            }
         }
     }
 }
@@ -2049,8 +2050,8 @@ mod tests {
         });
     }
 
-    /// A refused reply's echo names its thread, as the user may be in
-    /// another by then; a refused start's says it did not start.
+    /// A refused reply's echo names its thread, last, as the user may be
+    /// in another by then; a refused start's says it did not start.
     #[test]
     fn a_refused_reply_echo_names_its_thread() {
         let (_dir, mailbox) = mailbox(vec![posted(2, None, From::User, "clock drift")]);
@@ -2060,7 +2061,7 @@ mod tests {
         };
         assert_eq!(
             refused_echo(&mailbox, Sent::Reply(thread), "thread is closed\nby lab"),
-            "reply not sent to clock drift: thread is closed"
+            "reply not sent: thread is closed · clock drift"
         );
         let gone = ThreadId {
             host: HOST,
@@ -2068,7 +2069,7 @@ mod tests {
         };
         assert_eq!(
             refused_echo(&mailbox, Sent::Reply(gone), "no agent in this thread"),
-            "reply not sent to its thread: no agent in this thread"
+            "reply not sent: no agent in this thread"
         );
         assert_eq!(
             refused_echo(&mailbox, Sent::Unsent(UnsentId(4)), "no label tide"),
