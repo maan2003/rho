@@ -18,14 +18,15 @@ from ghapi.gh_spec import spec
 class OctoGhApiTest(unittest.IsolatedAsyncioTestCase):
     def test_selected_spec_matches_complete_pinned_upstream_entries(self):
         # Hash independently selected from upstream 81b28a5325b311e9878a676a57fef801093242f6:
-        # selected collaboration, repository/code reads, and CI metadata.
+        # selected collaboration, repository/code reads, CI metadata, and the
+        # account's notifications list.
         custom = {("pulls", "review_decision"), ("pulls", "set_draft"), ("pulls", "merge_queue_entry")}
         upstream = {**spec, "ops": sorted(
             [o for o in spec["ops"] if (o["group"], o["name"]) not in custom],
             key=lambda o: (o["group"], o["name"]),
         )}
-        self.assertEqual(len(spec["ops"]), 137)
-        self.assertEqual(len(upstream["ops"]), 134)
+        self.assertEqual(len(spec["ops"]), 138)
+        self.assertEqual(len(upstream["ops"]), 135)
         writes = {(op["group"], op["name"]) for op in upstream["ops"] if op["verb"] != "GET"}
         self.assertEqual(len(writes), 43)
         self.assertEqual({name for group, name in writes if group == "issues"},
@@ -37,16 +38,29 @@ class OctoGhApiTest(unittest.IsolatedAsyncioTestCase):
                              "reprioritize_sub_issue", "add_issue_field_values", "set_issue_field_values",
                              "delete_issue_field_value",
                          })
-        self.assertEqual(sum(op["verb"] == "GET" for op in upstream["ops"]), 91)
+        self.assertEqual(sum(op["verb"] == "GET" for op in upstream["ops"]), 92)
         canonical = json.dumps(upstream, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        self.assertEqual(hashlib.sha256(canonical).hexdigest(), "425ab9fe13cd29fc6a1e57bcff722df5e6382813fc322ab9c95e09a38912da4b")
+        self.assertEqual(hashlib.sha256(canonical).hexdigest(), "18bd7326898292c0909b259a8fef016d6e479d8f66f5abddbdc69443394fca29")
         self.assertEqual({o["group"] for o in spec["ops"]},
-                         {"actions", "checks", "git", "issues", "pulls", "reactions", "repos", "search"})
+                         {"actions", "activity", "checks", "git", "issues", "pulls", "reactions", "repos", "search"})
         draft = next(o for o in spec["ops"] if (o["group"], o["name"]) == ("pulls", "set_draft"))
         self.assertEqual((draft["verb"], draft["path"], draft["body_params"]),
                          ("PUT", "/repos/{owner}/{repo}/pulls/{pull_number}/draft", ["draft"]))
         self.assertIn("draft", draft["required_params"])
 
+
+    async def test_notifications_list_is_a_get_of_the_account_inbox(self):
+        with patch.dict(os.environ, {"RHO_RUNTIME_DIR": "/unused"}):
+            api = GhApi()
+            request = AsyncMock(return_value=[])
+            api.transport.request = request
+            await api.activity.list_notifications_for_authenticated_user(
+                all=True, since="2026-12-02T10:00:00Z", headers_={"If-Modified-Since": "Wed, 02 Dec 2026 10:00:00 GMT"})
+            (method, url), kwargs = request.call_args
+            self.assertEqual((method, url), ("GET", "http://octo/notifications"))
+            self.assertEqual(kwargs["params"], {"all": True, "since": "2026-12-02T10:00:00Z"})
+            self.assertEqual(kwargs["headers"]["If-Modified-Since"], "Wed, 02 Dec 2026 10:00:00 GMT")
+            self.assertFalse(hasattr(api.activity, "mark_thread_as_read"))
 
     def test_client_has_no_blocking_mode(self):
         for sync in (False, True):

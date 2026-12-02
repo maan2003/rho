@@ -56,6 +56,44 @@
       "docs_url": "https://docs.github.com/rest/issues/issues#list-issues-assigned-to-the-authenticated-user"
     },
     {
+      "group": "activity",
+      "name": "list_notifications_for_authenticated_user",
+      "path": "/notifications",
+      "verb": "GET",
+      "summary": "List notifications for the authenticated user",
+      "query_params": [
+        "all",
+        "participating",
+        "since",
+        "before",
+        "page",
+        "per_page"
+      ],
+      "param_types": {
+        "all": "bool",
+        "participating": "bool",
+        "since": "str",
+        "before": "str",
+        "page": "int",
+        "per_page": "int"
+      },
+      "param_defaults": {
+        "all": false,
+        "participating": false,
+        "page": 1,
+        "per_page": 50
+      },
+      "param_docs": {
+        "all": "If `true`, show notifications marked as read.",
+        "participating": "If `true`, only shows notifications in which the user is directly participating or mentioned.",
+        "since": "Only show results that were last updated after the given time. This is a timestamp in [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601) format: `YYYY-MM-DDTHH:MM:SSZ`.",
+        "before": "Only show notifications updated before the given time. This is a timestamp in [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601) format: `YYYY-MM-DDTHH:MM:SSZ`.",
+        "page": "The page number of the results to fetch. For more information, see \"[Using pagination in the REST API](https://docs.github.com/rest/using-the-rest-api/using-pagination-in-the-rest-api).\"",
+        "per_page": "The number of results per page (max 50). For more information, see \"[Using pagination in the REST API](https://docs.github.com/rest/using-the-rest-api/using-pagination-in-the-rest-api).\""
+      },
+      "docs_url": "https://docs.github.com/rest/activity/notifications#list-notifications-for-the-authenticated-user"
+    },
+    {
       "group": "issues",
       "name": "list_for_org",
       "path": "/orgs/{org}/issues",

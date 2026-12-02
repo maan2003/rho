@@ -304,6 +304,8 @@ async fn relay(
         "x-ratelimit-reset",
         "x-ratelimit-used",
         "x-ratelimit-resource",
+        // How long GitHub asks a notifications poller to wait.
+        "x-poll-interval",
     ] {
         if let Some(value) = upstream.headers().get(name)
             && value.to_str().is_ok_and(|text| !text.contains(token))
@@ -1110,7 +1112,7 @@ mod tests {
                 writes += 1;
             }
         }
-        assert_eq!((reads, writes), (91, 43));
+        assert_eq!((reads, writes), (92, 43));
         let uploads: Vec<_> = operations()
             .iter()
             .filter(|op| op.group == "attachments")
@@ -1127,10 +1129,16 @@ mod tests {
                     .any(|op| op.group == "pulls" && op.name == name)
             );
         }
+        // The account's notifications are listed, never changed: marking
+        // them read or done would change a person's own inbox.
         for (group, name) in [
             ("repos", "update"),
             ("git", "create_ref"),
             ("apps", "create_installation_access_token"),
+            ("activity", "mark_thread_as_read"),
+            ("activity", "mark_thread_as_done"),
+            ("activity", "mark_notifications_as_read"),
+            ("activity", "set_thread_subscription"),
         ] {
             assert!(
                 !operations()
@@ -1475,6 +1483,90 @@ mod tests {
             assert_eq!(response.status(), status);
             assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
         }
+        task.abort();
+        upstream_task.abort();
+    }
+
+    #[tokio::test]
+    async fn notification_polls_relay_conditional_requests_and_the_poll_interval() {
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        let (upstream, upstream_task) = serve(Router::new().fallback(any(
+            move |uri: Uri, headers: HeaderMap| {
+                let captured = captured.clone();
+                async move {
+                    let since = headers
+                        .get(header::IF_MODIFIED_SINCE)
+                        .map(|value| value.to_str().unwrap().to_owned());
+                    captured.lock().await.push((uri.to_string(), since.clone()));
+                    let mut response = if since.is_some() {
+                        StatusCode::NOT_MODIFIED.into_response()
+                    } else {
+                        Json(json!([{"id": "42", "reason": "author"}])).into_response()
+                    };
+                    let headers = response.headers_mut();
+                    headers.insert("x-poll-interval", "90".parse().unwrap());
+                    headers.insert(
+                        header::LAST_MODIFIED,
+                        "Wed, 02 Dec 2026 10:00:00 GMT".parse().unwrap(),
+                    );
+                    response
+                }
+            },
+        )))
+        .await;
+        let (base, task) = serve(crate::router(
+            token_provider(),
+            crate::open_gate(),
+            upstream.parse().unwrap(),
+        ))
+        .await;
+        let client = reqwest::Client::new();
+        let path = "/notifications?all=true&since=2026-12-02T09:55:00Z";
+        let first = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers().get("x-poll-interval").unwrap(), "90");
+        assert_eq!(
+            first.headers().get(header::LAST_MODIFIED).unwrap(),
+            "Wed, 02 Dec 2026 10:00:00 GMT"
+        );
+        assert_eq!(
+            first.json::<Value>().await.unwrap(),
+            json!([{"id": "42", "reason": "author"}])
+        );
+        let again = client
+            .get(format!("{base}{path}"))
+            .header(header::IF_MODIFIED_SINCE, "Wed, 02 Dec 2026 10:00:00 GMT")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(again.headers().get("x-poll-interval").unwrap(), "90");
+        assert!(again.bytes().await.unwrap().is_empty());
+        assert_eq!(
+            *seen.lock().await,
+            vec![
+                (path.to_owned(), None),
+                (
+                    path.to_owned(),
+                    Some("Wed, 02 Dec 2026 10:00:00 GMT".to_owned())
+                ),
+            ]
+        );
+        // Changing a thread's read state is not relayed.
+        for (method, path) in [
+            (Method::PATCH, "/notifications/threads/42"),
+            (Method::DELETE, "/notifications/threads/42"),
+            (Method::PUT, "/notifications"),
+        ] {
+            let response = client
+                .request(method, format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+        assert_eq!(seen.lock().await.len(), 2);
         task.abort();
         upstream_task.abort();
     }
