@@ -11,11 +11,11 @@ use rho_gui_content::island::{
     ISLAND_TIME_LIMIT, IslandFrame, IslandUpdate, IslandUpdates, TALK_BURST, TargetAction,
     TargetRect, spawn_island,
 };
-use rho_gui_content::{HtmlBlock, IslandLook, MockCause};
+use rho_gui_content::{IslandLook, MockBlock, MockCause};
 
 fn start(source: &str) -> (rho_gui_content::island::IslandControl, IslandUpdates) {
     spawn_island(
-        HtmlBlock {
+        MockBlock {
             source: source.to_owned(),
         },
         Viewport::new(600, 800, 1.0, ColorScheme::Light),
@@ -60,9 +60,8 @@ fn is_stopped(update: &IslandUpdate) -> bool {
 fn a_loop_calling_a_loop_is_dropped_within_the_limit_and_the_window_keeps_going() {
     // Each call of `f` stays under Boa's loop limit, and so does the outer
     // loop's count of calls: a million squared iterations, no limit hit.
-    let (_control, mut updates) = start(
-        "<script>function f(){ for (let i = 0; i < 999999; i++) {} } for (;;) { f() }</script>",
-    );
+    let (_control, mut updates) =
+        start("function f(){ for (let i = 0; i < 999999; i++) {} } for (;;) { f() }");
     let (update, elapsed, longest_tick) =
         window_until(&mut updates, ISLAND_TIME_LIMIT * 3, is_stopped);
     let Some(IslandUpdate::Stopped(reason)) = update else {
@@ -91,15 +90,14 @@ fn a_loop_calling_a_loop_is_dropped_within_the_limit_and_the_window_keeps_going(
 #[test]
 fn a_busy_click_handler_stops_the_whole_island_timers_and_all() {
     let (control, mut updates) = start(
-        r#"<button id="b">busy</button>
-        <script>
+        r#"document.body.innerHTML = `<button id="b">busy</button>`;
           setInterval(() => rho.send("beat"), 50);
           document.getElementById("b").addEventListener("click", () => {
             const end = Date.now() + 6000;
             while (Date.now() < end) {}
             rho.send("done");
           });
-        </script>"#,
+        "#,
     );
     let first = next_frame(&mut updates);
     control.activate(first.generation, 0);
@@ -131,10 +129,9 @@ fn a_busy_click_handler_stops_the_whole_island_timers_and_all() {
 #[test]
 fn a_script_that_hoards_objects_stops_at_the_heap_limit() {
     let (_control, mut updates) = start(
-        "<p id=p>before</p><script>const kept = []; \
+        "document.body.innerHTML = '<p id=p>before</p>'; const kept = []; \
          function more() { for (let i = 0; i < 1000; i++) kept.push({ i }) } \
-         for (;;) { more() }</script>\
-         <script>document.getElementById('p').textContent = 'after'</script>",
+         for (;;) { more() }",
     );
     let (update, elapsed, _) = window_until(&mut updates, ISLAND_TIME_LIMIT * 3, |_| true);
     assert!(
@@ -147,7 +144,7 @@ fn a_script_that_hoards_objects_stops_at_the_heap_limit() {
 #[test]
 fn a_timer_that_spins_later_drops_the_island_too() {
     let (_control, mut updates) = start(
-        "<script>setTimeout(() => { let n = 0; for (;;) { (() => { for (let i = 0; i < 999999; i++) {} })(); n++ } }, 10)</script>",
+        "setTimeout(() => { let n = 0; for (;;) { (() => { for (let i = 0; i < 999999; i++) {} })(); n++ } }, 10)",
     );
     let (update, elapsed, _) = window_until(&mut updates, ISLAND_TIME_LIMIT * 3, is_stopped);
     assert!(update.is_some(), "not stopped after {elapsed:?}");
@@ -167,19 +164,19 @@ fn next_frame(updates: &mut IslandUpdates) -> IslandFrame {
 #[test]
 fn a_live_island_draws_frames_and_takes_picked_targets() {
     let (control, mut updates) = start(
-        r#"<div role="button">as wide as the island</div><div id="root"></div>
-        <script src="preact.js"></script>
-        <script>
-          const { h, render } = preact;
-          let n = 1;
-          function App() {
-            const buttons = [];
-            for (let i = 0; i < n; i++) buttons.push(h("button", { onClick: () => { n++; draw(); } }, "b" + i));
-            return h("div", null, buttons);
+        r#"
+          export default function App() {
+            const [n, setN] = useState(1);
+            return (
+              <>
+                <div role="button">as wide as the island</div>
+                {Array.from({ length: n }, (_, i) => (
+                  <button onClick={() => setN(n + 1)}>b{i}</button>
+                ))}
+              </>
+            );
           }
-          function draw() { render(h(App), document.getElementById("root")); }
-          draw();
-        </script>"#,
+        "#,
     );
     let first = next_frame(&mut updates);
     assert_eq!(first.targets.len(), 2);
@@ -208,12 +205,11 @@ fn a_live_island_draws_frames_and_takes_picked_targets() {
 #[test]
 fn an_island_whose_element_loses_the_focus_holds_none_inside() {
     let (control, mut updates) = start(
-        r#"<input id="field" style="display: block; height: 20px"><div id="grow"></div>
-        <script>
+        r#"document.body.innerHTML = `<input id="field" style="display: block; height: 20px"><div id="grow"></div>`;
           document.getElementById("field").addEventListener("blur", () => {
             document.getElementById("grow").style.height = "100px";
           });
-        </script>"#,
+        "#,
     );
     let first = next_frame(&mut updates);
     control.activate(first.generation, 0);
@@ -226,7 +222,7 @@ fn an_island_whose_element_loses_the_focus_holds_none_inside() {
 
 /// A user's island from a thread: plain DOM script, tabs that hide one
 /// pane and show the other, and a counter.
-const TABS: &str = r#"<style>
+const TABS: &str = r#"document.body.innerHTML = `<style>
   .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
   .pane { display: none; }
   .pane.on { display: block; }
@@ -245,8 +241,7 @@ const TABS: &str = r#"<style>
     <tr><th>j/k on a 4300-message thread</th><th>before</th><th>after</th></tr>
     <tr><td>handlers</td><td>23 ms</td><td>0.2 ms</td></tr>
   </table>
-</div>
-<script>
+</div>`;
   let n = 0;
   const show = (on) => {
     for (const [t, p] of [["t1", "p1"], ["t2", "p2"]]) {
@@ -259,8 +254,7 @@ const TABS: &str = r#"<style>
   document.getElementById("plus").addEventListener("click", () => {
     n += 1;
     document.getElementById("n").textContent = String(n);
-  });
-</script>"#;
+  });"#;
 
 /// The mouse pressed and released at the middle of `rect`.
 fn click(control: &rho_gui_content::island::IslandControl, rect: TargetRect) {
@@ -329,9 +323,8 @@ fn type_text(control: &rho_gui_content::island::IslandControl, text: &str) {
 
 /// A field that grows the island by 10 px a character it holds, and a
 /// button that grows it by 100 px a press.
-const FORM: &str = r#"<input id="field" style="display: block; height: 20px">
-<button id="grow">grow</button><div id="by" style="height: 0px"></div><div id="len" style="height: 0px"></div>
-<script>
+const FORM: &str = r#"document.body.innerHTML = `<input id="field" style="display: block; height: 20px">
+<button id="grow">grow</button><div id="by" style="height: 0px"></div><div id="len" style="height: 0px"></div>`;
   let n = 0;
   document.getElementById("grow").addEventListener("click", () => {
     n += 1;
@@ -339,8 +332,7 @@ const FORM: &str = r#"<input id="field" style="display: block; height: 20px">
   });
   document.getElementById("field").addEventListener("input", (e) => {
     document.getElementById("len").style.height = (10 * e.target.value.length) + "px";
-  });
-</script>"#;
+  });"#;
 
 #[test]
 fn a_clicked_button_holds_the_focus_and_a_press_runs_it_again() {
@@ -422,12 +414,11 @@ fn a_field_picked_by_its_label_types_after_what_it_holds() {
     use blitz_traits::events::{BlitzKeyEvent, KeyState};
     use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
     let (control, mut updates) = start(
-        r#"<input id="field" value="8" style="display: block; height: 20px"><div id="len" style="height: 0px"></div>
-        <script>
+        r#"document.body.innerHTML = `<input id="field" value="8" style="display: block; height: 20px"><div id="len" style="height: 0px"></div>`;
           document.getElementById("field").addEventListener("input", (e) => {
             document.getElementById("len").style.height = (10 * e.target.value.length) + "px";
           });
-        </script>"#,
+        "#,
     );
     let first = next_frame(&mut updates);
     control.activate(first.generation, 0);
@@ -471,12 +462,11 @@ fn said_until_frame(updates: &mut IslandUpdates) -> (Vec<(String, MockCause)>, I
 #[test]
 fn an_island_talks_back_from_a_click_and_a_timer_alike_within_its_burst() {
     let (control, mut updates) = start(
-        r#"<button id="b">pick</button>
-        <script>
+        r#"document.body.innerHTML = `<button id="b">pick</button>`;
           for (let i = 0; i < 100; i++) rho.send({ flood: i });
           document.getElementById("b").addEventListener("click", () => rho.send({ pick: "b" }));
           setTimeout(() => rho.send("tick"), 600);
-        </script>"#,
+        "#,
     );
     let flood = |i: u32| (format!(r#"{{"flood":{i}}}"#), MockCause::Script { nth: i });
     let (first, _) = said_until_frame(&mut updates);
@@ -508,8 +498,10 @@ fn an_island_talks_back_from_a_click_and_a_timer_alike_within_its_burst() {
 /// closes as the worker and its watchdog end.
 #[test]
 fn an_island_let_go_of_ends_its_worker_and_its_timers() {
-    let (control, mut updates) =
-        start(r#"<p>live</p><script>setInterval(() => rho.send("beat"), 20);</script>"#);
+    let (control, mut updates) = start(
+        r#"document.body.innerHTML = `<p>live</p>`;
+setInterval(() => rho.send("beat"), 20);"#,
+    );
     let _ = next_frame(&mut updates);
     let (beats, _) = said_until_frame(&mut updates);
     assert_eq!(beats.len(), 1, "it runs while held: {beats:?}");

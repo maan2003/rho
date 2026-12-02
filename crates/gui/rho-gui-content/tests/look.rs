@@ -4,7 +4,7 @@ use blitz_dom::{Document as _, DocumentConfig, FontContext};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use blitz_vibey_script::ScriptDocument;
 use rho_gui_content::island::island_document;
-use rho_gui_content::{HtmlBlock, IslandLook};
+use rho_gui_content::{IslandLook, MockBlock};
 
 /// Token values unlike any default, so a match can only come from them.
 const TOKENS: &str = ":root { --reading-surface: rgb(10, 20, 30); --reading-text: rgb(200, 190, 180); \
@@ -15,10 +15,10 @@ fn run(look: &IslandLook, source: &str) -> ScriptDocument {
         viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
         ..Default::default()
     };
-    let block = HtmlBlock {
+    let block = MockBlock {
         source: source.to_owned(),
     };
-    let mut document = island_document(&block, look, config);
+    let mut document = island_document(&block, look, config).expect("the mock is JSX");
     document.execute_scripts();
     document.poll(None);
     document.inner_mut().resolve(0.0);
@@ -57,7 +57,10 @@ fn top_of(document: &ScriptDocument, selector: &str) -> (f32, f32) {
 #[test]
 fn an_island_starts_from_the_tokens_and_the_users_font() {
     let look = IslandLook::new(FontContext::default(), "Reader's \"Sans\"", 350, TOKENS);
-    let mut document = run(&look, r#"<p id="p" style="margin: 0">words</p>"#);
+    let mut document = run(
+        &look,
+        r#"export default <p id="p" style="margin: 0">words</p>"#,
+    );
     assert_eq!(
         computed(&mut document, "html", &["background-color"]),
         ["rgb(10, 20, 30)"]
@@ -95,11 +98,15 @@ fn the_islands_own_rules_win_over_the_look() {
     let look = IslandLook::new(FontContext::default(), "Rho Font", 400, TOKENS);
     let mut document = run(
         &look,
-        r#"<style>
-             html { background: rgb(255, 255, 255); }
-             body { margin: 8px; color: rgb(1, 2, 3); font: 20px/40px serif; }
-           </style>
-           <p id="p" style="margin: 0">words</p>"#,
+        r#"export default (
+             <>
+               <style>{`
+                 html { background: rgb(255, 255, 255); }
+                 body { margin: 8px; color: rgb(1, 2, 3); font: 20px/40px serif; }
+               `}</style>
+               <p id="p" style="margin: 0">words</p>
+             </>
+           );"#,
     );
     assert_eq!(
         computed(&mut document, "html", &["background-color"]),
@@ -164,7 +171,7 @@ fn an_island_sets_text_in_the_windows_fonts() {
     let look = IslandLook::new(rho_font_only(), "Rho Font", 400, TOKENS);
     let document = run(
         &look,
-        r#"<span id="narrow">iiiiiiii</span><br><span id="wide">WWWWWWWW</span>"#,
+        r#"export default <><span id="narrow">iiiiiiii</span><br /><span id="wide">WWWWWWWW</span></>;"#,
     );
     for (selector, text) in [("#narrow", "iiiiiiii"), ("#wide", "WWWWWWWW")] {
         let (got, want) = (width_of(&document, selector), rho_font_width(text));

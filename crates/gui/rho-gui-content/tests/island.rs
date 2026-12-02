@@ -8,7 +8,7 @@ use blitz_traits::shell::{
 };
 use blitz_vibey_script::ScriptDocument;
 use rho_gui_content::island::{activate_target, island_document, island_targets};
-use rho_gui_content::{HtmlBlock, IslandLook, TargetAction};
+use rho_gui_content::{IslandLook, MockBlock, TargetAction};
 
 fn look() -> IslandLook {
     IslandLook::new(
@@ -25,12 +25,13 @@ fn run(source: &str) -> ScriptDocument {
         ..Default::default()
     };
     let mut document = island_document(
-        &HtmlBlock {
+        &MockBlock {
             source: source.to_owned(),
         },
         &look(),
         config,
-    );
+    )
+    .expect("the mock is JSX");
     document.execute_scripts();
     document.poll(None);
     document.inner_mut().resolve(0.0);
@@ -48,25 +49,22 @@ fn text_of(document: &ScriptDocument, selector: &str) -> String {
     doc.get_node(id).unwrap().text_content()
 }
 
+/// An island loads nothing but what it runs: Preact, every hook and
+/// `rho` are in scope before the mock runs.
 #[test]
-fn fetch_of_network_and_file_urls_fails_but_shipped_preact_loads() {
+fn nothing_loads_and_preact_its_hooks_and_rho_are_in_scope() {
     let mut document = run(r#"
-        <script src="preact.js"></script>
-        <script src="preact-hooks.js"></script>
-        <script src="https://rho.example/evil.js"></script>
-        <script src="file:///etc/hostname"></script>
-        <script src="data:text/javascript,__blitz_send_message('data script ran')"></script>
-        <script>
-          const report = (name, p) => p.then(
-            r => r.text().then(t => __blitz_send_message(name + " ok " + t.length)),
-            e => __blitz_send_message(name + " refused " + e.name));
-          report("https", fetch("https://rho.example/data.json"));
-          report("file", fetch("file:///etc/hostname"));
-          report("relative", fetch("secrets.txt"));
-          report("data", fetch("data:text/plain,hi"));
-          report("preact", fetch("preact.js"));
-          __blitz_send_message("preact global " + typeof preact.h + " " + typeof preactHooks.useState);
-        </script>
+        const report = (name, p) => p.then(
+          r => r.text().then(t => __blitz_send_message(name + " ok " + t.length)),
+          e => __blitz_send_message(name + " refused " + e.name));
+        report("https", fetch("https://rho.example/data.json"));
+        report("file", fetch("file:///etc/hostname"));
+        report("relative", fetch("secrets.txt"));
+        report("data", fetch("data:text/plain,hi"));
+        report("preact", fetch("preact.js"));
+        __blitz_send_message([h, Fragment, render, Component, createContext, createRef,
+          useState, useEffect, useMemo, useRef, useCallback, useReducer, useContext,
+          useLayoutEffect, useId, rho.send].map(f => typeof f).join(" "));
     "#);
     let mut got = messages(&mut document);
     got.sort();
@@ -75,8 +73,9 @@ fn fetch_of_network_and_file_urls_fails_but_shipped_preact_loads() {
         vec![
             "data refused TypeError",
             "file refused TypeError",
+            "function function function function function function function function \
+             function function function function function function function function",
             "https refused TypeError",
-            "preact global function function",
             &format!(
                 "preact ok {}",
                 include_str!("../assets/preact/preact.min.js").len()
@@ -84,22 +83,72 @@ fn fetch_of_network_and_file_urls_fails_but_shipped_preact_loads() {
             "relative refused TypeError",
         ]
     );
-    let errors = document.take_js_errors();
-    assert_eq!(errors.len(), 3, "{errors:?}");
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.contains("https://rho.example/evil.js")),
-        "{errors:?}"
+    assert_eq!(document.take_js_errors(), Vec::<String>::new());
+}
+
+/// A mock written as agents write them: JSX, a default export, hooks,
+/// `<style>` in JSX, and `rho.send`, run end to end.
+#[test]
+fn a_jsx_mock_renders_its_default_export_and_talks_back() {
+    let mut document = run(r#"
+        import { useState } from "preact/hooks";
+
+        const LAYOUTS = ["A", "B"];
+
+        export default function Pick() {
+          const [note, setNote] = useState("");
+          const [picked, setPicked] = useState(null);
+          const ref = useRef(null);
+          const choose = name => {
+            setPicked(name);
+            rho.send({ layout: name, note });
+          };
+          return (
+            <>
+              <style>{`button { box-sizing: border-box; width: 80px; height: 30px }`}</style>
+              {/* one button per layout */}
+              {LAYOUTS.map(name => (
+                <button id={"b" + name} key={name} onClick={() => choose(name)}>
+                  {name}
+                </button>
+              ))}
+              <input id="note" ref={ref} value={note} onInput={e => setNote(e.target.value)} />
+              <p id="picked" class={picked ? "on" : "off"}>{picked ?? "none"}&nbsp;picked</p>
+            </>
+          );
+        }
+    "#);
+    assert_eq!(text_of(&document, "#picked"), "none\u{a0}picked");
+    let id = document.inner().query_selector("#bB").unwrap().unwrap();
+    let button = island_targets(&mut document)
+        .into_iter()
+        .find(|target| target.node == id)
+        .expect("B is a target");
+    assert_eq!(
+        (button.rect.width, button.rect.height),
+        (80.0, 30.0),
+        "the mock's <style> applies"
     );
-    assert!(
-        errors.iter().any(|e| e.contains("data:text/javascript")),
-        "{errors:?}"
-    );
-    assert!(
-        errors.iter().any(|e| e.contains("file:///etc/hostname")),
-        "{errors:?}"
-    );
+    activate_target(&mut document, &button);
+    assert_eq!(messages(&mut document), vec![r#"{"layout":"B","note":""}"#]);
+    document.poll(None);
+    assert_eq!(text_of(&document, "#picked"), "B\u{a0}picked");
+    assert_eq!(document.take_js_errors(), Vec::<String>::new());
+}
+
+/// A mock that is no JSX says where, and the island never starts.
+#[test]
+fn a_jsx_syntax_error_is_refused_with_its_line() {
+    let error = island_document(
+        &MockBlock {
+            source: "export default function App() {\n  return <div><b>bold</div>;\n}".into(),
+        },
+        &look(),
+        DocumentConfig::default(),
+    )
+    .err()
+    .expect("no script");
+    assert_eq!(error.line, 2, "{error}");
 }
 
 /// A loop runs as long as it needs: no count of iterations cuts it short
@@ -109,37 +158,40 @@ fn fetch_of_network_and_file_urls_fails_but_shipped_preact_loads() {
 #[test]
 fn a_long_loop_runs_to_its_end() {
     let mut document = run(r#"
-        <script>
-          let i = 0;
-          while (i < 2000000) { i++; }
-          __blitz_send_message(String(i));
-        </script>
+        let i = 0;
+        while (i < 2000000) { i++; }
+        __blitz_send_message(String(i));
     "#);
     assert_eq!(messages(&mut document), vec!["2000000"]);
     assert_eq!(document.take_js_errors(), Vec::<String>::new());
 }
 
 const COUNTER: &str = r#"
-    <div id="app"></div>
-    <a href="https://rho.example/">link</a>
-    <button disabled>off</button>
-    <button style="display: none">hidden</button>
-    <span tabindex="-1">skip</span>
-    <script src="preact.js"></script>
-    <script>
-      const { h, render } = preact;
-      let count = 0;
-      function App() {
-        return h("div", null,
-          h("input", { id: "name", type: "text" }),
-          h("div", { id: "card", style: "width: 200px; height: 40px",
-                     onClick: () => { count++; draw(); } }, "card " + count),
-          h("button", { id: "plus", onClick: () => { count += 10; draw(); } }, "plus"),
-          h("input", { id: "check", type: "checkbox" }));
-      }
-      function draw() { render(h(App), document.getElementById("app")); }
-      draw();
-    </script>
+    let count = 0;
+    function App() {
+      return (
+        <div>
+          <input id="name" type="text" />
+          <div id="card" style="width: 200px; height: 40px"
+               onClick={() => { count++; draw(); }}>card {count}</div>
+          <button id="plus" onClick={() => { count += 10; draw(); }}>plus</button>
+          <input id="check" type="checkbox" />
+        </div>
+      );
+    }
+    function draw() {
+      render(
+        <>
+          <div id="app"><App /></div>
+          <a href="https://rho.example/">link</a>
+          <button disabled>off</button>
+          <button style="display: none">hidden</button>
+          <span tabindex="-1">skip</span>
+        </>,
+        document.body,
+      );
+    }
+    draw();
 "#;
 
 #[test]
@@ -180,18 +232,21 @@ fn every_actionable_element_is_a_target_in_document_order() {
 #[test]
 fn what_a_script_listens_on_is_a_target_but_the_page_is_not() {
     let mut document = run(r#"
-        <div id="prop">by property</div>
-        <span id="added">by listener</span>
-        <p id="keys">keys only</p>
-        <button id="off" disabled>off</button>
-        <script>
-          document.body.addEventListener("click", () => {});
-          document.documentElement.addEventListener("pointerdown", () => {});
-          document.getElementById("prop").onclick = () => {};
-          document.getElementById("added").addEventListener("mouseup", () => {});
-          document.getElementById("keys").addEventListener("keydown", () => {});
-          document.getElementById("off").addEventListener("click", () => {});
-        </script>
+        render(
+          <>
+            <div id="prop">by property</div>
+            <span id="added">by listener</span>
+            <p id="keys">keys only</p>
+            <button id="off" disabled>off</button>
+          </>,
+          document.body,
+        );
+        document.body.addEventListener("click", () => {});
+        document.documentElement.addEventListener("pointerdown", () => {});
+        document.getElementById("prop").onclick = () => {};
+        document.getElementById("added").addEventListener("mouseup", () => {});
+        document.getElementById("keys").addEventListener("keydown", () => {});
+        document.getElementById("off").addEventListener("click", () => {});
     "#);
     let targets = island_targets(&mut document);
     let doc = document.inner();
@@ -240,15 +295,14 @@ fn activating_targets_clicks_listeners_and_focuses_fields() {
 #[test]
 fn a_picked_button_runs_its_onclick_attribute_and_a_hidden_one_is_no_target() {
     let mut document = run(r#"
-        <button id="minus" onclick="add(-1)">-</button>
-        <span id="n">0</span>
-        <button id="plus" onclick="add(1)">+</button>
-        <button id="hide" onclick="document.getElementById('more').style.display = 'none'">hide</button>
-        <div id="more"><p>text <button id="inner">inner</button></p></div>
-        <script>
-          let n = 0;
-          function add(d) { n += d; document.getElementById("n").textContent = String(n); }
-        </script>
+        document.body.innerHTML = `
+          <button id="minus" onclick="add(-1)">-</button>
+          <span id="n">0</span>
+          <button id="plus" onclick="add(1)">+</button>
+          <button id="hide" onclick="document.getElementById('more').style.display = 'none'">hide</button>
+          <div id="more"><p>text <button id="inner">inner</button></p></div>`;
+        let n = 0;
+        function add(d) { n += d; document.getElementById("n").textContent = String(n); }
     "#);
     let pick = |document: &mut ScriptDocument, selector: &str| {
         let id = document.inner().query_selector(selector).unwrap().unwrap();
@@ -305,15 +359,15 @@ fn an_island_reaches_no_shell_even_when_the_app_passes_one() {
         shell_provider: Some(shell.clone()),
         ..Default::default()
     };
-    let block = HtmlBlock {
-        source: r#"<input id="file" type="file"><textarea id="text">x</textarea>
-            <script>
-              document.title = "owned";
-              document.getElementById("file").click();
-            </script>"#
-            .to_owned(),
+    let block = MockBlock {
+        source: r#"
+            render(<><input id="file" type="file" /><textarea id="text" value="x" /></>, document.body);
+            document.title = "owned";
+            document.getElementById("file").click();
+        "#
+        .to_owned(),
     };
-    let mut document = island_document(&block, &look(), config);
+    let mut document = island_document(&block, &look(), config).expect("the mock is JSX");
     document.execute_scripts();
     document.poll(None);
     document.inner_mut().resolve(0.0);

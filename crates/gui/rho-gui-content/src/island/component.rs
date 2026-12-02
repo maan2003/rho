@@ -16,7 +16,7 @@ use dioxus_native::prelude::*;
 use futures::StreamExt as _;
 
 use super::worker::{IslandControl, IslandFrame, IslandUpdate, spawn_island};
-use super::{HtmlBlock, IslandLook, IslandTarget, MockCause, MockPayload, TargetAction};
+use super::{IslandLook, IslandTarget, MockBlock, MockCause, MockPayload, TargetAction};
 use crate::Picker;
 
 /// The width an island is laid out at before its element is first
@@ -61,7 +61,7 @@ pub type Said = Option<Box<dyn FnMut(MockPayload, MockCause)>>;
 /// `said`. The island lives as long as the component: when the component
 /// leaves the page, the island's worker ends, its script with it, and the
 /// same block shown again starts afresh from its source.
-pub fn use_island(block: impl FnOnce() -> HtmlBlock, said: impl FnOnce() -> Said) -> IslandHandle {
+pub fn use_island(block: impl FnOnce() -> MockBlock, said: impl FnOnce() -> Said) -> IslandHandle {
     let handle = use_hook(|| {
         let shell = try_consume_context::<Arc<dyn ShellProvider>>();
         let look = consume_context::<IslandLook>();
@@ -359,8 +359,8 @@ mod tests {
     #[allow(non_snake_case)]
     fn Probe() -> Element {
         let _ = use_island(
-            || HtmlBlock {
-                source: "<script>setInterval(() => rho.send(1), 10)</script>".into(),
+            || MockBlock {
+                source: "setInterval(() => rho.send(1), 10)".into(),
             },
             || None,
         );

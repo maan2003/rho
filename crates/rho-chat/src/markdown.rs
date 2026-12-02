@@ -35,15 +35,18 @@ pub fn image_targets(text: &str) -> Vec<String> {
     targets
 }
 
-/// Whether `text` holds a `chat.Mock` island: a fenced `html` block at the
+/// The fence language of a `chat.Mock`: its block is JSX.
+pub const MOCK_LANGUAGE: &str = "jsx";
+
+/// Whether `text` holds a `chat.Mock` island: a fenced `jsx` block at the
 /// top level of the message, as every client runs one. A block nested in
-/// a list or a quote stays code.
+/// a list or a quote stays code, and so does every other fence.
 pub fn has_island(text: &str) -> bool {
     let arena = Arena::new();
     let root = parse_document(&arena, text, &options());
     root.children().any(|node| match &node.data().value {
         NodeValue::CodeBlock(block) => {
-            block.fenced && block.info.split_whitespace().next() == Some("html")
+            block.fenced && block.info.split_whitespace().next() == Some(MOCK_LANGUAGE)
         }
         _ => false,
     })
@@ -54,16 +57,17 @@ mod tests {
     use super::{has_island, image_targets};
 
     #[test]
-    fn an_island_is_a_top_level_html_fence() {
+    fn an_island_is_a_top_level_jsx_fence() {
         assert!(has_island(
-            "Pick one:\n\n```html\n<button>a</button>\n```\n"
+            "Pick one:\n\n```jsx\nexport default () => <button>a</button>\n```\n"
         ));
-        assert!(has_island("~~~html lang\n<p>x</p>\n~~~"));
+        assert!(has_island("~~~jsx lang\n<p>x</p>\n~~~"));
         for not in [
             "no island here <button>a</button>",
             "```js\nrho.send(1)\n```",
-            "- item\n\n  ```html\n  <b>nested</b>\n  ```",
-            "> ```html\n> <b>quoted</b>\n> ```",
+            "```html\n<button>a</button>\n```",
+            "- item\n\n  ```jsx\n  <b>nested</b>\n  ```",
+            "> ```jsx\n> <b>quoted</b>\n> ```",
             "    <b>indented code</b>",
             "`html` inline",
         ] {

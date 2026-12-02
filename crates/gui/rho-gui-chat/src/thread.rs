@@ -29,12 +29,12 @@
 //! do: links, which open as pages, folded quotes and an agent's `+2
 //! earlier`, which unfold or fold again, the `↳ name · 2 messages` line
 //! under a message its one tangent starts at, which opens the tangent
-//! (as `fork thread` on that message does), and the controls of an `html`
+//! (as `fork thread` on that message does), and the controls of a `jsx`
 //! block, which runs as an island. Typing a label picks its target; a field
 //! picked takes the keys in `MOCK` until `escape`, as a click into the field
 //! does.
 //!
-//! An `html` block runs as an island (`chat.Mock`) only while the thread
+//! A `jsx` block runs as an island (`chat.Mock`) only while the thread
 //! is in view: leaving the thread ends its script, and coming back starts
 //! it again from its source. An island in a message an agent of the
 //! thread wrote to the user talks back to that agent (`rho.send`); any
@@ -75,7 +75,7 @@ use rho_dealer::rank::CardKind;
 use rho_dealer::when::day_said;
 use rho_dealer::{Addressed as _, Marks};
 use rho_gui_content::{
-    Attached, Fences, HtmlBlock, Images, Island, IslandHandle, IslandKey, MockCause, MockPayload,
+    Attached, Fences, Images, Island, IslandHandle, IslandKey, MockBlock, MockCause, MockPayload,
     PICK, PageLabel, PagePick, Part, TargetAction, island_key, render_message, use_island,
     use_picker,
 };
@@ -2124,7 +2124,7 @@ fn tangent_line(tangent: &Tangent) -> String {
 }
 
 /// A message's words as the content renderer gives them: prose as HTML,
-/// and each `html` block as an island of its own. Its own component, so
+/// and each `jsx` block as an island of its own. Its own component, so
 /// moving the cursor over the message does not render the words again.
 #[component]
 fn Words(
@@ -2293,7 +2293,7 @@ fn talks_back(shown: &Shown) -> Option<Origin> {
     })
 }
 
-/// Whether a message's `html` blocks run as mocks: only an agent's do. The
+/// Whether a message's `jsx` blocks run as mocks: only an agent's do. The
 /// user's own, pasted from anywhere, and rho's show as code.
 fn fences(from: &Address) -> Fences {
     match from {
@@ -2340,10 +2340,10 @@ fn talk_back(
     });
 }
 
-/// An `html` block, run sandboxed off the window's thread while its thread
+/// A `jsx` block, run sandboxed off the window's thread while its thread
 /// is in view; hidden, it runs nothing, and shown again it starts afresh.
 #[component]
-fn Mock(block: HtmlBlock, talks: Option<Origin>, region: String) -> Element {
+fn Mock(block: MockBlock, talks: Option<Origin>, region: String) -> Element {
     let here = use_here();
     let shown = use_memo(move || here.shown());
     // Hidden, it keeps the room it took, so the thread is laid out as it
@@ -2361,7 +2361,7 @@ fn Mock(block: HtmlBlock, talks: Option<Origin>, region: String) -> Element {
 /// its focus ring away, so `enter` there is that message's.
 #[component]
 fn LiveMock(
-    block: HtmlBlock,
+    block: MockBlock,
     talks: Option<Origin>,
     region: String,
     height: Signal<f32>,
@@ -2552,7 +2552,7 @@ mod tests {
             voice: None,
             from,
             at: rho_agent_types::UnixMs(0),
-            text: "```html\n<button>b</button>\n```".into(),
+            text: "```jsx\nexport default <button>b</button>;\n```".into(),
             version: 9,
             rows: 1,
             images: Vec::new(),
@@ -2770,7 +2770,7 @@ mod tests {
         assert_eq!(event.payload, payload);
     }
 
-    /// Only an agent's message runs its `html` blocks; the user's own
+    /// Only an agent's message runs its `jsx` blocks; the user's own
     /// shows them as code, whatever was pasted into it.
     #[test]
     fn only_an_agents_message_runs_its_mocks() {

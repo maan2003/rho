@@ -3,12 +3,13 @@
 //! A message is Markdown. Its prose becomes HTML with every raw HTML tag
 //! escaped, because message text is untrusted: agents, Slack and model
 //! output all reach this function. In an agent's message, a fenced
-//! ```` ```html ```` block at the top level is more than code: it becomes
-//! an island, run in a document of its own on a thread of its own
-//! ([`island`] explains the sandbox and the keys). An `html` block nested
+//! ```` ```jsx ```` block at the top level is more than code: it is a mock,
+//! run as an island in a document of its own on a thread of its own
+//! ([`island`] explains the sandbox and the keys). A `jsx` block nested
 //! in a list or a quote stays code, since a part of the message cannot sit
-//! inside another, and so does every `html` block of a message no agent
-//! wrote, such as one the user pasted ([`Fences`]).
+//! inside another, and so does every `jsx` block of a message no agent
+//! wrote, such as one the user pasted ([`Fences`]). Every other fence,
+//! `html` among them, is code.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 
 use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, Options, create_formatter, parse_document};
+use rho_chat::markdown::MOCK_LANGUAGE;
 
 pub mod hints;
 pub mod images;
@@ -28,7 +30,7 @@ pub const CSS: &str = include_str!("message.css");
 
 pub use images::{Attached, Images};
 pub use island::{
-    HtmlBlock, Island, IslandHandle, IslandKey, IslandLook, IslandTarget, MockCause, MockPayload,
+    Island, IslandHandle, IslandKey, IslandLook, IslandTarget, MockBlock, MockCause, MockPayload,
     Said, TargetAction, island_key, use_island,
 };
 pub use pick::{LinkHost, PICK, PageLabel, PagePick, Picker, ShownLabel, use_picker};
@@ -44,11 +46,11 @@ pub enum Part {
     /// An HTML fragment of whole blocks. It holds no scripts and no raw
     /// HTML from the source.
     Html(String),
-    /// An `html` block, to run as an [`Island`].
-    Island(HtmlBlock),
+    /// A `jsx` block, to run as an [`Island`].
+    Island(MockBlock),
 }
 
-/// What a message's top-level `html` blocks are, by who wrote it.
+/// What a message's top-level `jsx` blocks are, by who wrote it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fences {
     /// An agent's message: each runs as an island (`chat.Mock`).
@@ -63,7 +65,7 @@ pub enum Fences {
 const SPLIT: &str = "<!--rho-island-->";
 
 /// Renders one message's source text, with the images it `attached`, its
-/// `html` blocks as `fences` says.
+/// `jsx` blocks as `fences` says.
 pub fn render_message(source: &str, attached: &[Attached], fences: Fences) -> Rendered {
     let arena = Arena::new();
     let mut options = markdown_options();
@@ -131,7 +133,7 @@ pub fn render_message(source: &str, attached: &[Attached], fences: Fences) -> Re
     for island in islands {
         let mut data = island.data_mut();
         if let NodeValue::CodeBlock(block) = &data.value {
-            blocks.push(HtmlBlock {
+            blocks.push(MockBlock {
                 source: block.literal.clone(),
             });
         }
@@ -182,7 +184,7 @@ fn join_runs<'a>(arena: &'a Arena<'a>, container: &'a AstNode<'a>, fences: Fence
     }
 }
 
-/// Whether `node` is an `html` fence the message runs as an island: one
+/// Whether `node` is a `jsx` fence the message runs as an island: one
 /// at the top level of a message whose fences run.
 fn is_island(node: &AstNode<'_>, fences: Fences) -> bool {
     if fences == Fences::Code {
@@ -193,7 +195,7 @@ fn is_island(node: &AstNode<'_>, fences: Fences) -> bool {
         .is_some_and(|parent| matches!(parent.data().value, NodeValue::Document));
     match &node.data().value {
         NodeValue::CodeBlock(block) => {
-            top_level && block.fenced && block_language(&block.info) == "html"
+            top_level && block.fenced && block_language(&block.info) == MOCK_LANGUAGE
         }
         _ => false,
     }

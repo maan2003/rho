@@ -30,7 +30,7 @@ use futures::{Stream, StreamExt as _};
 use rho_chat::protocol::MockCause;
 
 use super::{
-    HtmlBlock, IslandLook, IslandTarget, MockPayload, TargetAction, activate_target,
+    IslandLook, IslandTarget, MockBlock, MockPayload, TargetAction, activate_target,
     focused_target, island_document, island_targets,
 };
 
@@ -236,7 +236,7 @@ impl IslandControl {
 /// element's width; the window's height, which `vh` units refer to) and
 /// `look` the window's fonts and the look the document starts from.
 pub fn spawn_island(
-    block: HtmlBlock,
+    block: MockBlock,
     viewport: Viewport,
     look: IslandLook,
 ) -> (IslandControl, IslandUpdates) {
@@ -247,7 +247,7 @@ pub fn spawn_island(
 /// [`spawn_island`], and what the worker holds while it runs: it can no
 /// longer be upgraded once the worker has ended.
 fn spawn_watched(
-    block: HtmlBlock,
+    block: MockBlock,
     viewport: Viewport,
     look: IslandLook,
 ) -> (IslandControl, IslandUpdates, Weak<Busy>) {
@@ -383,7 +383,7 @@ pub(super) static RUNNING: AtomicU64 = AtomicU64::new(0);
 pub(super) static ONE_TEST_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn run(
-    block: HtmlBlock,
+    block: MockBlock,
     viewport: Viewport,
     look: IslandLook,
     requests: mpsc::Receiver<Request>,
@@ -407,7 +407,14 @@ fn run(
         ..Default::default()
     };
     // Timers are driven from here: no thread of the engine's own.
-    let mut document = island_document(&block, &look, config).without_timer_thread();
+    let document = match island_document(&block, &look, config) {
+        Ok(document) => document,
+        Err(error) => {
+            updates.send(Sent::Stopped(format!("mock stopped: {error}")));
+            return;
+        }
+    };
+    let mut document = document.without_timer_thread();
     document.set_interrupt_flag(Some(busy.stopped.clone()));
     document.execute_scripts();
     let mut worker = Worker {
@@ -720,9 +727,9 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (_control, mut updates, worker) = spawn_watched(
-            HtmlBlock {
-                source: "<script>function f(){ for (let i = 0; i < 999999; i++) {} } \
-                         for (;;) { f() }</script>"
+            MockBlock {
+                source: "function f() { for (let i = 0; i < 999999; i++) {} }\n\
+                         for (;;) { f() }"
                     .into(),
             },
             viewport(),
@@ -757,10 +764,12 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (control, mut updates, worker) = spawn_watched(
-            HtmlBlock {
-                source: "<p id=n>0</p><script>let n = 0; \
-                         setInterval(() => { document.getElementById('n').textContent = ++n }, 0)\
-                         </script>"
+            MockBlock {
+                source: "export default function N() {\n\
+                         const [n, setN] = useState(0);\n\
+                         useEffect(() => { const t = setInterval(() => setN(n => n + 1), 0); \
+                         return () => clearInterval(t) }, []);\n\
+                         return <p>{n}</p>;\n}"
                     .into(),
             },
             viewport(),

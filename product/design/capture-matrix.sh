@@ -164,7 +164,7 @@ shot thread-stuck-draft-new \
 keys 'key:space' 'key:f' 'wait:300' 'text:retry budget' 'wait:400' 'key:enter' 'wait:1100' \
     'key:j' 'key:f' 'wait:400'
 shot thread-mock-hints \
-    "Retry budget thread with live Preact Mock island and single-key 'f' home-row hint labels over controls"
+    "Retry budget thread with live JSX Mock island and single-key 'f' home-row hint labels over controls"
 keys 'key:escape' 'wait:200'
 
 keys 'key:space' 'key:f' 'wait:300' 'text:nightly acceptance checks' 'wait:400' 'key:enter' 'wait:900' \

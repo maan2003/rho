@@ -1,37 +1,40 @@
 ---
 name: mocks
-description: Puts a live interactive page, a mock, in a chat message or flash as a fenced `html` block with Preact, such as a decision deck, a form, a layout picker, a control or a chart, and receives what the user picks or types back as input with `rho.send`. Use when the user should choose, adjust or fill something in place instead of answering in prose.
+description: Puts a live interactive page, a mock, in a chat message or flash as a fenced `jsx` block of Preact components, such as a decision deck, a form, a layout picker, a control or a chart, and receives what the user picks or types back as input with `rho.send`. Use when the user should choose, adjust or fill something in place instead of answering in prose.
 ---
 
 # Mocks
 
-A mock is a fenced ```` ```html ```` block at the top level of a message or flash you send with `chat.send`. The user's window runs it in place, between the message's words, in a sandboxed page of its own: the thread's colours and font, its buttons, fields and tables styled to match unless you style them. The user clicks its controls or picks them by keys, and types into its fields. A block inside a list or a quote shows as code.
+A mock is a fenced ```` ```jsx ```` block at the top level of a message or flash you send with `chat.send`. The user's window runs it in place, between the message's words, in a sandboxed page of its own: the thread's colours and font, its buttons, fields and tables styled to match unless you style them. The user clicks its controls or picks them by keys, and types into its fields. A block inside a list or a quote shows as code, and so does every other fence: ```` ```html ```` is plain code like any language.
 
 ## Write one
 
 ````
 Which layout should the desk use?
 
-```html
-<div id="root"></div>
-<script src="preact.js"></script>
-<script src="preact-hooks.js"></script>
-<script>
-  const { h, render } = preact;
-  const { useState } = preactHooks;
-  function Pick() {
-    const [note, setNote] = useState("");
-    return h("div", null,
-      ["A", "B", "C"].map(name =>
-        h("button", { onClick: () => rho.send({ layout: name, note }) }, name)),
-      h("input", { value: note, placeholder: "why", onInput: e => setNote(e.target.value) }));
-  }
-  render(h(Pick), document.getElementById("root"));
-</script>
+```jsx
+export default function Pick() {
+  const [note, setNote] = useState("");
+  return (
+    <div>
+      <style>{`.pick button { margin-right: 8px; }`}</style>
+      <div class="pick">
+        {["A", "B", "C"].map(name => (
+          <button onClick={() => rho.send({ layout: name, note })}>{name}</button>
+        ))}
+      </div>
+      <input value={note} placeholder="why" onInput={e => setNote(e.target.value)} />
+    </div>
+  );
+}
 ```
 ````
 
-- Inline `<script>` runs. The only files a mock can load are `preact.js` (Preact 10, the global `preact`) and `preact-hooks.js` (the global `preactHooks`). Nothing else loads: no network, no files, no images or stylesheets by URL, no clipboard, no file picker, no links that open.
+- The block is a script in JSX, with Preact 10 behind it. Export the page as `export default`: a component (`export default function App() { ... }`, or an arrow) is rendered as `<App />`, and an element (`export default <p>Done</p>;`) is rendered as it is, into the page's empty `<body>`. Without a default export nothing shows unless the script calls `render(<App />, document.body)` itself.
+- In scope without imports: `h`, `Fragment` (`<>...</>` works too), `render`, `Component`, `createContext`, `createRef`, every Preact hook (`useState`, `useEffect`, `useMemo`, `useRef`, `useCallback`, `useReducer`, `useContext`, `useLayoutEffect`, `useId`), and `rho`. An import from `preact` or `preact/hooks` is allowed but needless; any other import stops the mock.
+- Style with `<style>{`...`}</style>` inside the JSX, or a `style` string or object. `class` and `className` both work.
+- A block that does not parse as JSX runs nothing and shows the line at fault under it, as `mock stopped: line 3: …`.
+- Nothing loads: no network, no files, no images or stylesheets by URL, no clipboard, no file picker, no links that open.
 - A script that keeps the page busy for more than 2 s is stopped, and its last drawing stays with `mock stopped: busy for more than 2 s`. Keep work small; use timers for anything periodic.
 - The mock runs only while the user has the thread in view. When they leave the thread it stops; when they come back it starts again from its source, so keep any state you need in what you send back, not in the page.
 

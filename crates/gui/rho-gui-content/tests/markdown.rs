@@ -1,11 +1,11 @@
-use rho_gui_content::{Attached, Fences, HtmlBlock, Part, render_message};
+use rho_gui_content::{Attached, Fences, MockBlock, Part, render_message};
 
 /// The message's HTML parts joined, and its islands.
-fn render(source: &str) -> (String, Vec<HtmlBlock>) {
+fn render(source: &str) -> (String, Vec<MockBlock>) {
     render_with(source, &[])
 }
 
-fn render_with(source: &str, attached: &[Attached]) -> (String, Vec<HtmlBlock>) {
+fn render_with(source: &str, attached: &[Attached]) -> (String, Vec<MockBlock>) {
     let mut html = String::new();
     let mut islands = Vec::new();
     for part in render_message(source, attached, Fences::Islands).parts {
@@ -140,11 +140,11 @@ fn an_attached_image_draws_from_its_bytes_by_its_exact_name() {
 }
 
 #[test]
-fn top_level_html_fences_become_island_parts_in_order() {
-    let source = "Before\n\n```html\n<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n```\n\nMiddle\n\n```html title\n<p>two &amp; more</p>\n```\n```html\n<i>three</i>\n```\n";
+fn top_level_jsx_fences_become_island_parts_in_order() {
+    let source = "Before\n\n```jsx\nexport default () => <button onClick={go}>one</button>;\n```\n\nMiddle\n\n```jsx title\nexport default <p>two &amp; more</p>;\n```\n```jsx\nrender(<i>three</i>, document.body);\n```\n";
     let parts = render_message(source, &[], Fences::Islands).parts;
     let block = |source: &str| {
-        Part::Island(HtmlBlock {
+        Part::Island(MockBlock {
             source: source.to_owned(),
         })
     };
@@ -152,29 +152,41 @@ fn top_level_html_fences_become_island_parts_in_order() {
         parts,
         vec![
             Part::Html("<p>Before</p>\n".to_owned()),
-            block("<button onclick=\"go()\">one</button>\n<script>go = () => 1</script>\n"),
+            block("export default () => <button onClick={go}>one</button>;\n"),
             Part::Html("<p>Middle</p>\n".to_owned()),
-            block("<p>two &amp; more</p>\n"),
-            block("<i>three</i>\n"),
+            block("export default <p>two &amp; more</p>;\n"),
+            block("render(<i>three</i>, document.body);\n"),
         ]
     );
 }
 
-/// A message no agent wrote, such as the user's own with markup pasted
-/// into it, runs none of its `html` blocks: each is code, as any other
+/// An `html` fence is code like any other language's, from an agent too:
+/// only `jsx` runs.
+#[test]
+fn an_html_fence_is_code() {
+    let (html, islands) =
+        render("```html\n<button onclick=\"go()\">one</button>\n<script>go()</script>\n```\n");
+    assert!(islands.is_empty(), "{islands:?}");
+    assert!(html.contains(r#"<code class="language-html">"#), "{html}");
+    assert!(html.contains("&lt;script&gt;go()&lt;/script&gt;"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+}
+
+/// A message no agent wrote, such as the user's own with a mock pasted
+/// into it, runs none of its `jsx` blocks: each is code, as any other
 /// fence, and the message reads as one run as it was written.
 #[test]
 fn a_message_whose_fences_are_code_runs_no_island() {
-    let source = "Pasted:\n```html\n<script>rho.send(1)</script>\n```\nend\n";
+    let source = "Pasted:\n```jsx\nrho.send(<script>1</script>)\n```\nend\n";
     let parts = render_message(source, &[], Fences::Code).parts;
     let [Part::Html(html)] = parts.as_slice() else {
         panic!("one part of HTML expected: {parts:?}");
     };
     assert!(
-        html.contains("&lt;script&gt;rho.send(1)&lt;/script&gt;"),
+        html.contains("rho.send(&lt;script&gt;1&lt;/script&gt;)"),
         "{html}"
     );
-    assert!(html.contains(r#"<code class="language-html">"#), "{html}");
+    assert!(html.contains(r#"<code class="language-jsx">"#), "{html}");
     assert!(!html.contains("<script"), "{html}");
     assert!(html.starts_with(r#"<div class="rho-run">"#), "{html}");
     // The same words from an agent hold an island.
@@ -183,9 +195,9 @@ fn a_message_whose_fences_are_code_runs_no_island() {
 }
 
 #[test]
-fn an_html_fence_inside_a_list_or_quote_stays_code() {
+fn a_jsx_fence_inside_a_list_or_quote_stays_code() {
     let (html, islands) =
-        render("- item\n\n  ```html\n  <b>x</b>\n  ```\n\n> ```html\n> <i>y</i>\n> ```\n");
+        render("- item\n\n  ```jsx\n  <b>x</b>\n  ```\n\n> ```jsx\n> <i>y</i>\n> ```\n");
     assert!(islands.is_empty(), "{islands:?}");
     assert!(html.contains("&lt;b&gt;x&lt;/b&gt;"), "{html}");
     assert!(html.contains("&lt;i&gt;y&lt;/i&gt;"), "{html}");
@@ -206,7 +218,7 @@ fn source_text_cannot_forge_an_island_split() {
 #[test]
 fn other_fences_stay_escaped_code() {
     let (html, islands) =
-        render("```typst\n#let x = <y>\n```\n\n```htmlx\n<b>no</b>\n```\n\n    <i>indented</i>\n");
+        render("```typst\n#let x = <y>\n```\n\n```jsxx\n<b>no</b>\n```\n\n    <i>indented</i>\n");
     assert!(islands.is_empty(), "{islands:?}");
     assert!(
         html.contains("<pre><code class=\"language-typst\">#let x = &lt;y&gt;\n</code></pre>"),
@@ -262,7 +274,7 @@ fn blocks_written_together_are_one_run_and_an_island_breaks_it() {
         "{html}"
     );
     // The island splits the message; no run reaches across it.
-    let (html, islands) = render("before\n```html\n<b>x</b>\n```\nafter\n");
+    let (html, islands) = render("before\n```jsx\nexport default <b>x</b>;\n```\nafter\n");
     assert_eq!(islands.len(), 1);
     assert!(!html.contains("rho-run"), "{html}");
 }

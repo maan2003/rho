@@ -847,7 +847,8 @@ mod tests {
             voice,
             content: vec![ContentPart::Text { text: text.into() }],
         };
-        let mock = |words: &str| format!("{words}\n\n```html\n<button>go</button>\n```\n");
+        let mock =
+            |words: &str| format!("{words}\n\n```jsx\nexport default <button>go</button>;\n```\n");
         let at = UnixMs(20);
         let mut write = db.write().await;
         write.init_store_tables();
@@ -943,7 +944,7 @@ mod tests {
             )
             .unwrap();
         let before_edit = write.mail_version(edited).unwrap();
-        // An agent's message that shows `html` as code, or none, ran no
+        // An agent's message that shows `jsx` as code, or none, ran no
         // mock: an event in its name is a forgery.
         let plain = write
             .post(
@@ -952,7 +953,7 @@ mod tests {
                 said(
                     Address::Agent(a),
                     Voice::Message,
-                    "Done. <button>go</button>\n\n- ```html\n  <b>nested</b>\n  ```",
+                    "Done. <button>go</button>\n\n```html\n<b>code</b>\n```\n\n- ```jsx\n  <b>nested</b>\n  ```",
                 ),
                 None,
             )

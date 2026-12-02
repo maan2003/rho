@@ -94,7 +94,7 @@ const HOSTILE: &str = r#"Inline <script>alert(1)</script> and <a href="https://r
 
 - listed <object data="https://rho.example/o"></object>
 
-  ```html
+  ```jsx
   <script>alert(10)</script>
   ```
 "#;

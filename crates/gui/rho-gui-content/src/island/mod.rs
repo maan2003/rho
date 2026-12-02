@@ -1,5 +1,7 @@
-//! `html` blocks as islands: each runs in a Blitz document of its own, so
-//! its scripts reach only its own DOM, never the thread's. That document
+//! `jsx` blocks as islands (mocks): each runs in a Blitz document of its
+//! own, so its script reaches only its own DOM, never the thread's. Its
+//! JSX is lowered to a classic script first ([`jsx`]), with Preact, its
+//! hooks and `rho` in scope. That document
 //! lives on a worker thread ([`spawn_island`]); the window draws the last
 //! frame the worker sent and never waits on it. The [`Island`] component
 //! puts it in the page.
@@ -8,11 +10,10 @@
 //!
 //! - **No network, no files.** The document's base URL is `rho-island:///`, it
 //!   has no net or navigation provider (images, stylesheets and link clicks
-//!   load nothing), and its [`IslandFetcher`] refuses every URL except the
-//!   Preact files this crate ships: `<script src="preact.js">` and `<script
-//!   src="preact-hooks.js">` (Preact 10.29.4 and its hooks, UMD builds defining
-//!   the globals `preact` and `preactHooks`). Inline scripts need no fetch and
-//!   run. `fetch()` and `import` of anything else reject with a `TypeError`.
+//!   load nothing), and its [`IslandFetcher`] refuses every URL but the scripts
+//!   it runs: Preact 10.29.4 and its hooks (UMD builds defining the globals
+//!   `preact` and `preactHooks`), which this crate ships, and the mock's own.
+//!   `fetch()` and `import` of anything else reject with a `TypeError`.
 //! - **CPU.** What bounds the time is the worker: when one job (running
 //!   scripts, an event, a timer) takes longer than [`ISLAND_TIME_LIMIT`], the
 //!   whole island is stopped, timers and all (`chat.Mock`: `mock stopped: busy
@@ -89,6 +90,7 @@
 //! app's key.
 
 mod component;
+pub mod jsx;
 mod worker;
 
 use std::collections::HashSet;
@@ -107,10 +109,11 @@ pub use worker::{
     TALK_PER_SECOND, spawn_island,
 };
 
-/// One `html` block from a message.
+/// One `jsx` block from a message: a mock.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HtmlBlock {
-    /// The block's text as the agent wrote it: an HTML document or fragment.
+pub struct MockBlock {
+    /// The block's text as the agent wrote it: a module body in JSX
+    /// ([`jsx::compile`]).
     pub source: String,
 }
 
@@ -181,8 +184,20 @@ const TALK: &str = "globalThis.rho = Object.freeze({ send(value) { \
     if (text === undefined) throw new TypeError('rho.send takes a value JSON can write'); \
     __blitz_send_message(text); } });";
 
-/// Serves the files islands may load and refuses everything else.
-pub struct IslandFetcher;
+/// What a mock finds in scope beside `rho`: Preact's names and every hook.
+/// They are properties of the global object, so a mock's own declaration
+/// of one of the names shadows it.
+pub const PRELUDE: &str = "Object.assign(globalThis, { h: preact.h, \
+    Fragment: preact.Fragment, render: preact.render, Component: preact.Component, \
+    createContext: preact.createContext, createRef: preact.createRef }, preactHooks);";
+
+/// Serves what an island runs, and refuses every other URL: Preact
+/// (`preact.js`), its hooks (`preact-hooks.js`) and the mock's own script
+/// (`mock.js`, [`jsx::compile`]). Served, a script runs under its own
+/// name, which an error it throws gives.
+pub struct IslandFetcher {
+    mock: String,
+}
 
 impl ScriptFetcher for IslandFetcher {
     fn fetch(&self, url: &Url) -> Result<String, FetchError> {
@@ -192,21 +207,26 @@ impl ScriptFetcher for IslandFetcher {
         match url.path() {
             "/preact.js" => Ok(PREACT.to_owned()),
             "/preact-hooks.js" => Ok(PREACT_HOOKS.to_owned()),
+            "/mock.js" => Ok(self.mock.clone()),
             _ => Err(FetchError::Forbidden(url.clone())),
         }
     }
 }
 
-/// Builds the sandboxed document an island runs in, in `look`. `config`
-/// carries what the app decides (the viewport); the sandbox replaces its
-/// base URL and its net, navigation and shell providers, and `look` its
-/// fonts and user-agent sheets. Scripts run on the document's first
-/// `poll`, or call [`execute_scripts`](ScriptDocument::execute_scripts).
+/// Builds the sandboxed document an island runs in, in `look`, or says why
+/// its source is no script ([`jsx::compile`]). `config` carries what the
+/// app decides (the viewport); the sandbox replaces its base URL and its
+/// net, navigation and shell providers, and `look` its fonts and
+/// user-agent sheets. Scripts run on the document's first `poll`, or call
+/// [`execute_scripts`](ScriptDocument::execute_scripts): `rho`, Preact,
+/// its hooks and [`PRELUDE`], then the mock, whose `<body>` is empty for
+/// it.
 pub fn island_document(
-    block: &HtmlBlock,
+    block: &MockBlock,
     look: &IslandLook,
     config: DocumentConfig,
-) -> ScriptDocument {
+) -> Result<ScriptDocument, jsx::JsxError> {
+    let script = jsx::compile(&block.source)?;
     let config = DocumentConfig {
         base_url: Some(ISLAND_BASE_URL.to_owned()),
         net_provider: None,
@@ -217,14 +237,15 @@ pub fn island_document(
         ..config
     };
     let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script>{TALK}</script></head>\
-         <body>{}</body></html>",
-        block.source
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><script>{TALK}</script>\
+         <script src=\"preact.js\"></script><script src=\"preact-hooks.js\"></script>\
+         <script>{PRELUDE}</script><script src=\"mock.js\"></script></head><body></body></html>"
     );
-    let mut document = ScriptDocument::from_html(&html, config).with_fetcher(IslandFetcher);
+    let mut document =
+        ScriptDocument::from_html(&html, config).with_fetcher(IslandFetcher { mock: script });
     let limits = document.runtime_limits_mut();
     limits.set_heap_size_limit(HEAP_LIMIT);
-    document
+    Ok(document)
 }
 
 /// What a key in `NOR` does to the island the reader last pressed in,

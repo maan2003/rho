@@ -126,7 +126,7 @@ fn app() -> Element {
 }
 
 #[component]
-fn Mock(block: rho_gui_content::HtmlBlock) -> Element {
+fn Mock(block: rho_gui_content::MockBlock) -> Element {
     // What the island sends its agent goes to the terminal here.
     let island = use_island(
         move || block.clone(),

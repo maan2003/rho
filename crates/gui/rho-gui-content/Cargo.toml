@@ -1,5 +1,5 @@
 # One message's source text as HTML for rho-gui: Markdown prose and
-# `html` blocks as sandboxed islands.
+# `jsx` blocks as sandboxed islands (mocks).
 [package]
 edition.workspace = true
 license.workspace = true
@@ -23,6 +23,14 @@ dioxus-native = { path = "../../../vendor/blitz/packages/dioxus-native", default
 ] }
 futures.workspace = true
 keyboard-types = "0.8"
+# A mock is JSX. The parser finds its elements, imports and exports; the
+# island lowers them to `preact.h` calls in the source text itself
+# (`island::jsx`), so no transformer or code generator is needed.
+oxc_allocator = "0.161"
+oxc_ast = "0.161"
+oxc_ast_visit = "0.161"
+oxc_parser = { version = "0.161", default-features = false }
+oxc_span = "0.161"
 rho-chat.workspace = true
 url.workspace = true
 
