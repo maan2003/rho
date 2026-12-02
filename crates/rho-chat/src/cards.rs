@@ -1590,8 +1590,8 @@ mod tests {
                 (EndpointId([0; 32]), &lab.chat, "lab"),
                 (EndpointId([1; 32]), &home.chat, "home"),
             ])
-                .iter()
-                .all(|claim| claim.hangs_in.is_none())
+            .iter()
+            .all(|claim| claim.hangs_in.is_none())
         );
         // `lab` switched: its agents work again.
         lab.chat

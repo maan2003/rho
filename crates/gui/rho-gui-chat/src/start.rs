@@ -84,9 +84,9 @@ pub(crate) enum Where {
 /// seen to (and refused, [`plan`]); the thread's own for a reply or a
 /// tangent. The value directives act in a fresh thread and in a retry.
 /// A fresh thread's `:` offers first the workspace of the thread it was
-/// opened from ([`opened_from`]). A reply only tags: of its host's labels it knows the plain tags alone,
-/// so a workspace or swarm label in it is a word and never a second
-/// workspace or swarm on the thread. A `🔒` thread has none.
+/// opened from ([`opened_from`]). A reply only tags: of its host's labels it
+/// knows the plain tags alone, so a workspace or swarm label in it is a word
+/// and never a second workspace or swarm on the thread. A `🔒` thread has none.
 pub(crate) fn catalog(mailbox: &Mailbox, key: ThreadKey, at: Where) -> Option<Catalog<EndpointId>> {
     let sending = Sending::of(mailbox, key, at)?;
     Some(match (key, sending) {

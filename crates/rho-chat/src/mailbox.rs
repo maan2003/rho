@@ -329,8 +329,9 @@ pub enum Said {
 /// the host refused, written again in place (`chat.flow Answer a
 /// message`), or the thread's opening words, written again in place to
 /// retry a start that failed, which stay as they were in the log: the
-/// retry carries the words as they now read, and no image; or a command that says the words itself, leaving the
-/// draft as it is (`resume interrupted threads`).
+/// retry carries the words as they now read, and no image; or a command that
+/// says the words itself, leaving the draft as it is (`resume interrupted
+/// threads`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Written {
     Draft,
