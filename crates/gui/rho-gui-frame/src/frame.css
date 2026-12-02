@@ -41,12 +41,13 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 .frame-status .frame-mode.frame-mock { color: var(--attention); font-weight: 700; }
 .frame-dim { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.35); }
 /* The prompt as rho-gui draws it: a strip near the top, the line with
-   its count, then the answers a row each. It is 104 characters of the
-   window's font wide, and 24 px in from the window's edges when the
-   window is narrower. Every class the frame
+   its count, then the answers a row each. Its top is 8 px under a
+   draft's second row, so no descender there touches its edge. It is 104
+   characters of the window's font wide, and 24 px in from the window's
+   edges when the window is narrower. Every class the frame
    draws is `frame-`, so no screen's rules reach it. */
 .frame-prompt {
-  position: absolute; top: 92px; left: 50%; width: 104ch; max-width: calc(100% - 48px);
+  position: absolute; top: 104px; left: 50%; width: 104ch; max-width: calc(100% - 48px);
   /* The room a row's words have, inside its insets, which `Places`'
      columns take their share of. */
   --room: calc(min(104ch, 100vw - 48px) - 18px);
@@ -105,7 +106,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
 .frame-prompt .frame-places > div.frame-measure { height: 0; visibility: hidden; }
 .frame-prompt .frame-places .frame-measure-text { padding-left: 10px; }
 .frame-prompt .frame-places .frame-keys { justify-self: end; padding-right: 8px; color: var(--quiet); }
-.frame-prompt .frame-places .frame-found-line { padding-left: 18px; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; }
+.frame-prompt .frame-places .frame-found-line { padding-left: calc(10px + 2ch); color: var(--quiet); overflow: hidden; text-overflow: ellipsis; }
 /* A screen's heading (`Heading`): from the sheet's edge to the band gap
    before the notch, as rho-gui's left ear; the title gives way first, and
    what follows it is cut at the gap, not in it. */

@@ -37,10 +37,13 @@
   text-decoration: underline var(--quiet) 1px;
   text-underline-offset: 3px;
 }
-/* Items hang under their words, after the marker. */
+/* Items hang under their words, after the marker, which starts on the
+   words' left edge: `- ` is about `2ch` of rho's face, and `1. ` 1.33 em
+   (a numeral, a point and a space), so a list's numbers line up with the
+   sheet edge, and only a tenth item's digit hangs before it. */
 .rho-message ul, .rho-message ol { padding: 0 0 0 2ch; list-style-position: outside; }
 .rho-message ul { list-style-type: "- "; }
-.rho-message ol { padding-left: 3ch; list-style-type: decimal; }
+.rho-message ol { padding-left: 1.33em; list-style-type: decimal; }
 .rho-message li > ul, .rho-message li > ol { margin: 0; }
 .rho-message li > p { margin: 0; }
 .rho-message blockquote { position: relative; padding-left: 2ch; margin-left: 0; margin-right: 0; color: var(--quiet); }

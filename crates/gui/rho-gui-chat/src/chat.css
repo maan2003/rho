@@ -21,9 +21,13 @@
    one canopy that holds the heading and the stuck draft. */
 .chat-thread .canopy { flex: none; padding-top: calc(var(--top-row) + 14px); }
 .chat-thread .canopy.stuck { background: var(--command-strip); }
-.chat-thread .canopy .sheet { position: relative; padding-bottom: 0; }
+/* The canopy band, one row under the draft and its images, ends the
+   canopy on a row boundary and holds `↑ new`, right-aligned to the mode
+   word over it (`.frame-status`'s 12 px inset). */
+.chat-thread .canopy .sheet { position: relative; padding-bottom: var(--row); }
+.chat-thread .canopy .draft { margin-bottom: 0; }
 .chat-thread .canopy .news {
-  position: absolute; right: 24px; bottom: 0; height: var(--row); line-height: var(--row);
+  position: absolute; right: 12px; bottom: 0; height: var(--row); line-height: var(--row);
   color: var(--attention);
 }
 /* The images pasted into the draft, small, in a row under its words. */
@@ -38,7 +42,7 @@
 /* The words start on the sheet's edge; a message's bar hangs left of it in
    the gutter, as rho-gui's did. Inserts are no wider than the measure. */
 .chat-thread .sheet { max-width: 128ch; padding: 0 24px 24px var(--sheet-left); }
-/* The canopy's `↑ new` sits at the window's right, where the strips end. */
+/* The canopy's `↑ new` sits at the window's right, under the mode word. */
 .chat-thread .canopy .sheet { max-width: none; }
 /* Each message the window draws, with the lines under it, is one box
    measured whole: its last margin inside it. */
