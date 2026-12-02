@@ -7,10 +7,8 @@ use blitz_traits::node_id::NodeId;
 use dioxus_native::NodeHandle;
 use dioxus_native::prelude::*;
 use rho_agent_hosts::hosts::{Reach, notice};
-use rho_ledger::Pairing;
 
 use crate::frame::use_frame;
-use crate::pairing::UNPAIRED;
 use crate::{Address, Answer, FocusNote, Mode, ModelStuck, Shape, Takes};
 
 /// The frame's own rules, in the theme's tokens ([`crate::Theme`]).
@@ -92,7 +90,10 @@ pub fn FrameView() -> Element {
             )
         })
         .collect();
-        let unpaired = echo.is_none() && frame.attention().read().pairing() != Pairing::Paired;
+        let pairing = match echo {
+            Some(_) => None,
+            None => crate::pairing::notice(&frame.attention().read()),
+        };
         let focus = frame.published::<FocusNote>().and_then(|note| (note.0)());
         let stuck = match echo {
             Some(_) => Vec::new(),
@@ -114,8 +115,8 @@ pub fn FrameView() -> Element {
             for words in stuck {
                 span { class: "frame-quiet", "{words}" }
             }
-            if unpaired {
-                span { class: "frame-quiet", "{UNPAIRED}" }
+            if let Some((words, wanted)) = pairing {
+                span { class: if wanted { "frame-attention" } else { "frame-quiet" }, "{words}" }
             }
         }
     };

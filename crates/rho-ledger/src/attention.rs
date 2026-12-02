@@ -192,6 +192,23 @@ impl Attention {
         futures::executor::block_on(self.streams.make_secret())
     }
 
+    /// Whether the phrase was made for the user when the first host
+    /// answered, and they have not seen its words yet.
+    pub fn phrase_unseen(&self) -> bool {
+        self.streams.ledger().phrase_unseen()
+    }
+
+    /// The user has seen the phrase's words.
+    pub fn phrase_shown(&self) {
+        futures::executor::block_on(self.streams.ledger().phrase_shown());
+    }
+
+    /// Whether a host's ledger holds what the user's other devices wrote
+    /// with a phrase.
+    pub fn others_hold(&self) -> bool {
+        self.streams.others_hold()
+    }
+
     /// The user keeps this device to itself, and is not asked again.
     pub fn decline(&self) {
         futures::executor::block_on(self.streams.ledger().decline());
@@ -277,11 +294,9 @@ impl Attention {
             LedgerEvent::NeedsKey => (BTreeSet::new(), Vec::new()),
             LedgerEvent::Paired => (BTreeSet::new(), vec![PAIRED.to_owned()]),
             // The window asks for the phrase again.
-            LedgerEvent::PhraseRefused(_) | LedgerEvent::NewRefused => {
-                (BTreeSet::new(), Vec::new())
-            }
-            // The window shows the phrase to write down.
-            LedgerEvent::Made(_) => (BTreeSet::new(), Vec::new()),
+            LedgerEvent::PhraseRefused(_) => (BTreeSet::new(), Vec::new()),
+            // The status line says these for as long as they last.
+            LedgerEvent::PhraseMade | LedgerEvent::NewRefused => (BTreeSet::new(), Vec::new()),
         }
     }
 

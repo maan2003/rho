@@ -61,6 +61,20 @@ enum Phrase {
     /// The user said they are new before any host's ledger answered: their
     /// phrase is made once one does and holds nothing.
     New,
+    /// Held as [`Phrase::Held`] is, made when the first host's ledger
+    /// answered after the user said they are new: its words have not been
+    /// shown to them to write down yet.
+    Made([u8; 16]),
+}
+
+impl Phrase {
+    /// The phrase this device holds and seals with, shown or not.
+    fn held(self) -> Option<[u8; 16]> {
+        match self {
+            Phrase::Held(secret) | Phrase::Made(secret) => Some(secret),
+            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) | Phrase::New => None,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Channel {
@@ -307,19 +321,33 @@ impl Ledger {
         self.me().device
     }
     pub fn secret(&self) -> Option<Secret> {
-        match self.me().phrase {
-            Phrase::Held(secret) => Some(Secret(secret)),
-            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) | Phrase::New => None,
-        }
+        self.me().phrase.held().map(Secret)
     }
     pub fn pairing(&self) -> Pairing {
         match self.me().phrase {
-            Phrase::Held(_) => Pairing::Paired,
+            Phrase::Held(_) | Phrase::Made(_) => Pairing::Paired,
             Phrase::Unasked => Pairing::Unasked,
             Phrase::Declined => Pairing::Unpaired,
             Phrase::Unverified(_) => Pairing::Unverified,
             Phrase::New => Pairing::New,
         }
+    }
+    /// Whether the phrase this device holds was made for the user when the
+    /// first host's ledger answered, and its words not yet shown to them.
+    pub fn phrase_unseen(&self) -> bool {
+        matches!(self.me().phrase, Phrase::Made(_))
+    }
+    /// The user has been shown the phrase's words to write down.
+    pub async fn phrase_shown(&self) {
+        let mut write = self.db.write().await;
+        let mut table = write.open_table(SELF);
+        let mut me = table.get(()).expect("ledger identity").value().into_owned();
+        if let Phrase::Made(secret) = me.phrase {
+            me.phrase = Phrase::Held(secret);
+            table.insert((), SenValue::borrowed(&me));
+        }
+        drop(table);
+        write.commit();
     }
     /// The user chose to keep this device to itself, for now: it is not
     /// asked again.
@@ -400,7 +428,7 @@ impl Ledger {
             channel,
             payloads,
         };
-        if let Phrase::Held(secret) = me.phrase {
+        if let Some(secret) = me.phrase.held() {
             append_sealed(&mut write, Secret(secret), &envelope);
         } else {
             let next = write
@@ -417,10 +445,18 @@ impl Ledger {
     /// Makes a new phrase for a user who has none: nothing another device
     /// wrote may be held, since those devices hold a phrase already.
     pub async fn make_secret(&self) -> anyhow::Result<(Secret, Received)> {
+        self.make_phrase(Phrase::Held).await
+    }
+    /// [`Ledger::make_secret`], kept as `kept` says: shown at once, or
+    /// [`Phrase::Made`] for the user to write down later.
+    async fn make_phrase(
+        &self,
+        kept: fn([u8; 16]) -> Phrase,
+    ) -> anyhow::Result<(Secret, Received)> {
         let secret = Secret::generate();
         // Its log starts even when it has said nothing, so that a device
         // that pairs later has something to check the phrase against.
-        let received = self.keep_secret(secret, true, |write, _| {
+        let received = self.keep_secret(secret, true, kept, |write, _| {
             anyhow::ensure!(store::lengths_in(write).is_empty(), NEW_REFUSED);
             Ok(())
         });
@@ -431,7 +467,7 @@ impl Ledger {
     /// one typo in sixteen), and a device that took one could never read
     /// the others, so a phrase must open what they wrote before it is kept.
     pub async fn set_secret(&self, secret: Secret) -> anyhow::Result<Received> {
-        self.keep_secret(secret, false, |write, key| {
+        self.keep_secret(secret, false, Phrase::Held, |write, key| {
             let held = store::lengths_in(write);
             anyhow::ensure!(
                 held.is_empty() || held.keys().any(|log| opens_first_record(write, key, *log)),
@@ -447,12 +483,12 @@ impl Ledger {
         let mut write = self.db.write().await;
         let mut table = write.open_table(SELF);
         let mut me = table.get(()).expect("ledger identity").value().into_owned();
-        match me.phrase {
-            Phrase::Held(held) => anyhow::ensure!(
+        match me.phrase.held() {
+            Some(held) => anyhow::ensure!(
                 held == secret.0,
                 "this device already holds another secret phrase"
             ),
-            Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) | Phrase::New => {
+            None => {
                 me.phrase = Phrase::Unverified(secret.0);
                 table.insert((), SenValue::borrowed(&me));
             }
@@ -469,7 +505,7 @@ impl Ledger {
         let mut table = write.open_table(SELF);
         let mut me = table.get(()).expect("ledger identity").value().into_owned();
         anyhow::ensure!(
-            !matches!(me.phrase, Phrase::Held(_)),
+            me.phrase.held().is_none(),
             "this device already holds a secret phrase"
         );
         me.phrase = Phrase::New;
@@ -490,7 +526,7 @@ impl Ledger {
         let phrase = match self.me().phrase {
             Phrase::Unverified(phrase) => phrase,
             Phrase::New => return self.answer_new(listed).await,
-            Phrase::Unasked | Phrase::Declined | Phrase::Held(_) => {
+            Phrase::Unasked | Phrase::Declined | Phrase::Held(_) | Phrase::Made(_) => {
                 return Ok(Verified::Nothing);
             }
         };
@@ -524,7 +560,8 @@ impl Ledger {
         }
         drop(write);
         Ok(Verified::Kept(
-            self.keep_secret(secret, false, |_, _| Ok(())).await?,
+            self.keep_secret(secret, false, Phrase::Held, |_, _| Ok(()))
+                .await?,
         ))
     }
     /// The first host's answer to a user who said they are new.
@@ -539,7 +576,7 @@ impl Ledger {
             write.commit();
             return Ok(Verified::Taken);
         }
-        let (secret, received) = self.make_secret().await?;
+        let (secret, received) = self.make_phrase(Phrase::Made).await?;
         Ok(Verified::Made(secret, received))
     }
     /// Keeps `secret` once `fits` says it may, and seals with it what this
@@ -549,6 +586,7 @@ impl Ledger {
         &self,
         secret: Secret,
         start_log: bool,
+        kept: fn([u8; 16]) -> Phrase,
         fits: impl FnOnce(&mut rho_db::WriteTxn, &[u8; 32]) -> anyhow::Result<()>,
     ) -> anyhow::Result<Received> {
         let mut write = self.db.write().await;
@@ -558,7 +596,7 @@ impl Ledger {
             .expect("ledger identity")
             .value()
             .into_owned();
-        if let Phrase::Held(held) = me.phrase {
+        if let Some(held) = me.phrase.held() {
             anyhow::ensure!(
                 held == secret.0,
                 "this device already holds another secret phrase"
@@ -566,7 +604,7 @@ impl Ledger {
             return Ok(Received::default());
         }
         fits(&mut write, &secret.derive(KEY_CONTEXT))?;
-        me.phrase = Phrase::Held(secret.0);
+        me.phrase = kept(secret.0);
         write.open_table(SELF).insert((), SenValue::borrowed(&me));
         let pending = take_unsent(&mut write);
         if start_log && pending.is_empty() {
@@ -626,7 +664,9 @@ impl Ledger {
             return Received::default();
         }
         let received = match me.phrase {
-            Phrase::Held(secret) => read_on(&mut write, &Secret(secret).derive(KEY_CONTEXT), log),
+            Phrase::Held(secret) | Phrase::Made(secret) => {
+                read_on(&mut write, &Secret(secret).derive(KEY_CONTEXT), log)
+            }
             Phrase::Unasked | Phrase::Declined | Phrase::Unverified(_) | Phrase::New => Received {
                 needs_key: true,
                 ..Received::default()
@@ -676,7 +716,7 @@ impl Ledger {
             .expect("ledger identity")
             .value()
             .into_owned();
-        let Phrase::Held(held) = me.phrase else {
+        let Some(held) = me.phrase.held() else {
             anyhow::bail!("this device holds no phrase to replace");
         };
         if held == secret.0 {

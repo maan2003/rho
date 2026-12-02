@@ -30,8 +30,9 @@ pub enum LedgerEvent {
     /// did opens none of it. The device is back to not having answered.
     PhraseRefused(Secret),
     /// The first host's ledger answered holding nothing, and the user had
-    /// said they are new before it did: this phrase is made for them.
-    Made(Secret),
+    /// said they are new before it did: a phrase is made for them, to
+    /// write down ([`Ledger::phrase_unseen`]).
+    PhraseMade,
     /// The first host's ledger answered holding what the user's other
     /// devices wrote, and the user had said they are new before it did:
     /// the device is back to not having answered.
@@ -116,9 +117,9 @@ impl LedgerStreams {
                     .events
                     .unbounded_send(LedgerEvent::PhraseRefused(secret));
             }
-            Verified::Made(secret, received) => {
+            Verified::Made(_, received) => {
                 self.report(received, None);
-                let _ = self.events.unbounded_send(LedgerEvent::Made(secret));
+                let _ = self.events.unbounded_send(LedgerEvent::PhraseMade);
                 let _ = self.changed.send(());
             }
             Verified::Taken => {
@@ -132,7 +133,7 @@ impl LedgerStreams {
     /// whose other devices hold a phrase would start a second ledger none
     /// of them reads. Said before any host's ledger answered, it is held
     /// (`None`), and the phrase is made when the first one answers
-    /// holding nothing ([`LedgerEvent::Made`]).
+    /// holding nothing ([`LedgerEvent::PhraseMade`]).
     pub async fn make_secret(&self) -> anyhow::Result<Option<Secret>> {
         anyhow::ensure!(!self.listed.load(Ordering::SeqCst), NEW_REFUSED);
         if !self.answered.load(Ordering::SeqCst) && self.ledger.lengths().is_empty() {
@@ -143,6 +144,11 @@ impl LedgerStreams {
         self.report(received, None);
         let _ = self.changed.send(());
         Ok(Some(secret))
+    }
+    /// Whether a host's ledger has listed what a device wrote with a
+    /// phrase: the user's other devices hold one.
+    pub fn others_hold(&self) -> bool {
+        self.listed.load(Ordering::SeqCst)
     }
     /// Pairs again, with the phrase the user's other devices hold, a device
     /// that has read nothing of theirs ([`Ledger::pair_again`]).

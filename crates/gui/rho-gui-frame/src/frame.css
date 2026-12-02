@@ -27,10 +27,11 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
    is cut short, never wrapped over the screen; the mode word keeps its
    room. */
 .frame-status > * { white-space: nowrap; flex-shrink: 0; }
-.frame-status .frame-quiet, .frame-status .frame-lost {
+.frame-status .frame-quiet, .frame-status .frame-lost, .frame-status .frame-attention {
   min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis;
 }
 .frame-status .frame-lost { color: var(--lost); }
+.frame-status .frame-attention { color: var(--attention); }
 .frame-status .frame-echo {
   color: var(--answer); margin-right: auto;
   /* One line, cut short, as rho-gui's: a long echo never wraps over the

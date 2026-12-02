@@ -30,6 +30,28 @@ pub(crate) static SHOW_SECRET_PHRASE: Spelling = Spelling {
 /// What the status line says while the device is not paired.
 pub(crate) const UNPAIRED: &str = "verdicts stay on this device until it is paired";
 
+/// What the status line says, in `attention`, once `new` said before the
+/// hosts answered made a phrase, until `show secret phrase` shows it:
+/// nothing opens a prompt the user did not ask for.
+pub(crate) const MADE: &str = "secret phrase made · write it down with show secret phrase";
+
+/// What the status line says, in `attention`, once `new` said before the
+/// hosts answered met a host holding what the user's other devices wrote.
+pub(crate) const OTHERS_HOLD: &str = "your other devices hold a phrase · pair device";
+
+/// What the status line says about pairing, if anything, and whether it
+/// wants the user's hand (`attention`) or is quiet.
+pub(crate) fn notice(attention: &rho_ledger::attention::Attention) -> Option<(&'static str, bool)> {
+    match attention.pairing() {
+        Pairing::Paired if attention.phrase_unseen() => Some((MADE, true)),
+        Pairing::Paired => None,
+        Pairing::Unasked if attention.others_hold() => Some((OTHERS_HOLD, true)),
+        Pairing::Unasked | Pairing::Unpaired | Pairing::Unverified | Pairing::New => {
+            Some((UNPAIRED, false))
+        }
+    }
+}
+
 const UNVERIFIED: &str = "secret phrase kept · it is checked when the first host answers";
 
 /// What the echo line says when `new` waits for a host's ledger.
@@ -59,8 +81,17 @@ pub(crate) fn commands(frame: Frame) -> Vec<Command> {
             if paired { "paired" } else { "not paired" }.to_owned(),
         )),
         Command::new(&SHOW_SECRET_PHRASE, |frame, _, _| {
-            match frame.attention().peek().secret() {
-                Some(secret) => show(frame, secret, "your secret phrase · enter:"),
+            let secret = frame.attention().peek().secret();
+            match secret {
+                Some(secret) => {
+                    let question = match frame.attention().peek().phrase_unseen() {
+                        true => WRITE_IT_DOWN,
+                        false => "your secret phrase · enter:",
+                    };
+                    show(frame, secret, question);
+                    frame.attention().peek().phrase_shown();
+                    reread(frame);
+                }
                 None => frame.echo("show secret phrase: this device is not paired"),
             }
         }),
@@ -81,24 +112,6 @@ pub(crate) fn refused(frame: Frame, secret: Secret) {
         frame,
         secret.to_words(),
         Some("it does not open what your other devices wrote".to_owned()),
-    );
-}
-
-/// `new`, said before the hosts answered, made a phrase once the first
-/// host's ledger answered holding nothing: it is shown to write down.
-pub(crate) fn made(frame: Frame, secret: Secret) {
-    reread(frame);
-    show(frame, secret, WRITE_IT_DOWN);
-}
-
-/// `new`, said before the hosts answered, met a host holding what the
-/// user's other devices wrote: their phrase is asked for.
-pub(crate) fn new_refused(frame: Frame) {
-    reread(frame);
-    ask(
-        frame,
-        String::new(),
-        Some(rho_ledger::NEW_REFUSED.to_owned()),
     );
 }
 
@@ -224,4 +237,39 @@ fn show(frame: Frame, secret: Secret, question: &'static str) {
         move |_| vec![phrase.clone()],
         |_, _, _| {},
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_ledger::attention::Attention;
+    use rho_ledger::{Ledger, Verified};
+
+    use super::*;
+
+    /// A phrase made when the first host answered is in the status line,
+    /// in `attention`, until the user has been shown it; then the status
+    /// line says nothing of pairing.
+    #[test]
+    fn a_phrase_made_unasked_waits_in_the_status_line_until_shown() {
+        let db = rho_db::RhoDb::in_memory();
+        futures::executor::block_on(async {
+            let ledger = Ledger::open(db.clone()).await;
+            ledger.hold_new().await.unwrap();
+            let made = ledger.verify_unverified(&Default::default()).await.unwrap();
+            assert!(matches!(made, Verified::Made(..)));
+        });
+        let (attention, _events) = Attention::open(db);
+        assert_eq!(notice(&attention), Some((MADE, true)));
+        attention.phrase_shown();
+        assert_eq!(notice(&attention), None);
+    }
+
+    /// A device that has not answered, or keeps to itself, says so quietly.
+    #[test]
+    fn an_unpaired_device_says_so_quietly() {
+        let (attention, _events) = Attention::open(rho_db::RhoDb::in_memory());
+        assert_eq!(notice(&attention), Some((UNPAIRED, false)));
+        attention.decline();
+        assert_eq!(notice(&attention), Some((UNPAIRED, false)));
+    }
 }

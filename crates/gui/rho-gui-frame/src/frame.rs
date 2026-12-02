@@ -342,21 +342,10 @@ pub fn use_frame_root(line: impl Line + 'static, start: impl FnOnce() -> Start) 
             let mut attention = frame.attention;
             while let Some(event) = ledger_events.next().await {
                 // A phrase the first host's ledger did not open is asked
-                // for again, with why; one `new` waited for is shown.
-                match event {
-                    rho_ledger::stream::LedgerEvent::PhraseRefused(secret) => {
-                        crate::pairing::refused(frame, secret);
-                        continue;
-                    }
-                    rho_ledger::stream::LedgerEvent::Made(secret) => {
-                        crate::pairing::made(frame, secret);
-                        continue;
-                    }
-                    rho_ledger::stream::LedgerEvent::NewRefused => {
-                        crate::pairing::new_refused(frame);
-                        continue;
-                    }
-                    _ => {}
+                // for again, with why.
+                if let rho_ledger::stream::LedgerEvent::PhraseRefused(secret) = event {
+                    crate::pairing::refused(frame, secret);
+                    continue;
                 }
                 let (_, lines) = attention.write().ledger_event(event);
                 for line in lines {

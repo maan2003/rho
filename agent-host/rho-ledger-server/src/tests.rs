@@ -233,10 +233,15 @@ async fn a_device_paired_later_brings_what_it_said_before() {
     assert!(first.streams.ledger().secret().is_none());
     assert!(first.streams.ledger().lengths().is_empty());
     let a = connect(&server, &first);
-    let LedgerEvent::Made(secret) = next(&mut first).await else {
-        panic!("the first answer makes the phrase")
-    };
-    assert!(first.streams.ledger().secret() == Some(secret));
+    assert_eq!(
+        next(&mut first).await,
+        LedgerEvent::PhraseMade,
+        "the first answer makes the phrase"
+    );
+    let secret = first.streams.ledger().secret().expect("held");
+    // It is the user's to write down: nothing shows it until they ask.
+    assert!(first.streams.ledger().phrase_unseen());
+    assert!(!first.streams.others_hold());
     assert_eq!(first.streams.ledger().pairing(), Pairing::Paired);
     // It has said nothing yet, and the host holds its log all the same.
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -258,6 +263,7 @@ async fn a_device_paired_later_brings_what_it_said_before() {
     let e = connect(&server, &eager);
     assert_eq!(next(&mut eager).await, LedgerEvent::NewRefused);
     assert_eq!(eager.streams.ledger().pairing(), Pairing::Unasked);
+    assert!(eager.streams.others_hold(), "the status line says so");
     assert!(eager.streams.ledger().secret().is_none());
     assert_eq!(
         server.lengths().len(),
