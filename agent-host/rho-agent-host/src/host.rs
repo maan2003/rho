@@ -128,10 +128,7 @@ async fn allow_main_pushes(
         )
         .await
         .with_context(|| {
-            format!(
-                "main pushes on {repo} are allowed, but #{} did not hear it",
-                thread.0.0
-            )
+            format!("main pushes on {repo} are allowed, but its thread did not hear it")
         })?;
     Ok(())
 }
@@ -181,8 +178,7 @@ fn note_thread(
     if let Some(AskedIn { thread, settles }) = asked {
         anyhow::ensure!(
             reads(thread),
-            "no agent of that workset reads #{} now",
-            thread.0.0
+            "no agent of that workset reads this thread now"
         );
         return Ok(Some((thread, settles)));
     }
