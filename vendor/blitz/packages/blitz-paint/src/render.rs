@@ -1101,15 +1101,16 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// rho's scroll marks, `--rho-scroll-marks: <gap> [<height>]` on a scroll container: while
-    /// its content goes on past its right edge, a chevron pointing right, `<height>` tall
-    /// (8px if omitted) and half that deep, sits `<gap>` outside the edge at the box's middle,
-    /// with a bar the box's height halfway between the edge and the chevron; and a matching
-    /// pair on the left while content is scrolled out past the left edge. They are in the
-    /// thumb colour of `scrollbar-color`, or else in `color`, the bar at half its alpha. A rho extension, as CSS can show
-    /// what a box is scrolled to only with scroll-state container queries, which Stylo does
-    /// not have. A custom property, as Stylo parses only standard ones. Inside an opacity or
-    /// filter layer, the box's border box clips them.
+    /// rho's scroll marks, `--rho-scroll-marks: <gap> [<height> [<left-gap>]]` on a scroll
+    /// container: while its content goes on past its right edge, a chevron pointing right,
+    /// `<height>` tall (8px if omitted) and half that deep, sits `<gap>` outside the edge at the
+    /// box's middle, with a bar the box's height halfway between the edge and `<gap>`; and a
+    /// matching pair on the left while content is scrolled out past the left edge, its chevron
+    /// `<left-gap>` outside the left edge (`<gap>` if omitted) so it clears gutter bars. They are
+    /// in the thumb colour of `scrollbar-color`, or else in `color`, the bar at half its alpha. A
+    /// rho extension, as CSS can show what a box is scrolled to only with scroll-state container
+    /// queries, which Stylo does not have. A custom property, as Stylo parses only standard ones.
+    /// Inside an opacity or filter layer, the box's border box clips them.
     fn draw_scroll_marks(&self, scene: &mut impl PaintScene) {
         // The property is inherited; a box inside the container whose content goes past its
         // edge does not scroll, so it shows none.
@@ -1128,12 +1129,18 @@ impl ElementCx<'_, '_> {
         };
         let px = |length: &str| length.strip_suffix("px")?.parse::<f64>().ok();
         let mut lengths = value.css.split_whitespace().map(px);
-        let (Some(Some(gap)), height) = (lengths.next(), lengths.next()) else {
+        let (Some(Some(gap)), height, left_gap) = (lengths.next(), lengths.next(), lengths.next())
+        else {
             return;
         };
         let height = match height {
             None => 8.0,
             Some(Some(height)) => height,
+            Some(None) => return,
+        };
+        let left_gap = match left_gap {
+            None => gap,
+            Some(Some(left_gap)) => left_gap,
             Some(None) => return,
         };
         let node = self.node;
@@ -1153,13 +1160,18 @@ impl ElementCx<'_, '_> {
         let middle = (border_box.y0 + border_box.y1) / 2.0;
         // The line is thicker as the chevron is taller, and 1.5px at least
         let line = (height / 10.0).max(1.5) * scale;
-        let (half, depth, gap) = (height * scale / 2.0, height * scale / 2.0, gap * scale);
+        let (half, depth, gap, left_gap) = (
+            height * scale / 2.0,
+            height * scale / 2.0,
+            gap * scale,
+            left_gap * scale,
+        );
         let stroke = Stroke::new(line)
             .with_caps(kurbo::Cap::Round)
             .with_join(kurbo::Join::Round);
         // `side` is 1 for the right edge and -1 for the left
-        let mut draw = |edge: f64, side: f64| {
-            let back = edge + side * gap;
+        let mut draw = |edge: f64, side: f64, chevron_gap: f64| {
+            let back = edge + side * chevron_gap;
             let mut chevron = kurbo::BezPath::new();
             chevron.move_to((back, middle - half));
             chevron.line_to((back + side * depth, middle));
@@ -1190,10 +1202,10 @@ impl ElementCx<'_, '_> {
             );
         };
         if past_right {
-            draw(border_box.x1, 1.0);
+            draw(border_box.x1, 1.0, gap);
         }
         if past_left {
-            draw(border_box.x0, -1.0);
+            draw(border_box.x0, -1.0, left_gap);
         }
     }
 

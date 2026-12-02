@@ -174,6 +174,41 @@ fn an_edit_ends_v() {
 }
 
 #[test]
+fn shift_v_selects_and_extends_whole_lines() {
+    // Line 1: "aaa\n" (0..4), line 2: "bbb\n" (4..8), line 3: "ccc" (8..11).
+    let mut nor = self::nor("aaa\nbbb\nccc").at(5, 5);
+    nor.press("V");
+    assert!(nor.extending);
+    assert_eq!(nor.selected(), (4, 7), "selects whole line 2");
+    nor.press("j");
+    assert_eq!(nor.selected(), (4, 10), "extends down through line 3");
+    nor.press("k");
+    assert_eq!(nor.selected(), (4, 7), "shrinks back to line 2");
+    nor.press("k");
+    assert_eq!(
+        nor.selected(),
+        (7, 0),
+        "crosses anchor upward: lines 1 and 2"
+    );
+    nor.press("j");
+    assert_eq!(nor.selected(), (4, 7), "back down to line 2");
+    nor.press("V");
+    assert!(!nor.extending, "V again leaves visual-line mode");
+
+    // Deleting a V selection removes those whole lines cleanly and ends SEL.
+    let mut nor = self::nor("aaa\nbbb\nccc\n").at(5, 5);
+    nor.press("Vjd");
+    assert_eq!(nor.text(), "aaa\n");
+    assert!(!nor.extending);
+
+    // Switching from V to v drops linewise snapping while staying in SEL.
+    let mut nor = self::nor("aaa\nbbb\nccc").at(1, 1);
+    nor.press("Vvl");
+    assert!(nor.extending);
+    assert_eq!(nor.selected(), (0, 4), "charwise extend past newline");
+}
+
+#[test]
 fn f_t_and_their_backward_keys_find_a_letter_a_count_of_times() {
     let mut nor = nor("a,b,c,d");
     nor.press("f,");

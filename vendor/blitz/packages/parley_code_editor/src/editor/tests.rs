@@ -1070,6 +1070,10 @@ fn a_transparent_caret_text_cuts_the_letter_out_of_the_block() {
     let dest_out = Some(peniko::BlendMode::from(peniko::Compose::DestOut));
     let cut = caret_layers(Color::TRANSPARENT);
     assert!(
+        cut.contains(&(dest_out, false)),
+        "the text under the block is cleared first: {cut:?}"
+    );
+    assert!(
         cut.contains(&(dest_out, true)),
         "the letter drawn in a cut: {cut:?}"
     );

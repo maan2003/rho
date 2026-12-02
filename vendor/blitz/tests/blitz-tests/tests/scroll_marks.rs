@@ -135,3 +135,15 @@ fn a_taller_mark_is_as_deep_as_half_its_height_with_a_bar_the_boxs_height() {
     assert_eq!(marks(&mut doc, 0.0), [(308.0, 318.0)]);
     assert_eq!(bars(&mut doc, 0.0), [(303.0, 305.0, 0.0, 50.0)]);
 }
+
+#[test]
+fn a_third_length_moves_only_the_left_chevron_clear_of_gutter_bars() {
+    let mut doc = doc("--rho-scroll-marks: 10px 18px 21px");
+    // Left chevron sits 21px left of x = 100 (70..79); right stays at 10px (310..319).
+    assert_eq!(marks(&mut doc, 200.0), [(70.0, 79.0), (310.0, 319.0)]);
+    // Both edge bars stay 5px outside the box's text edges.
+    let left_bar_x = (bars(&mut doc, 200.0)[0].0 + bars(&mut doc, 200.0)[0].1) / 2.0;
+    let right_bar_x = (bars(&mut doc, 200.0)[1].0 + bars(&mut doc, 200.0)[1].1) / 2.0;
+    assert!((left_bar_x - 95.0).abs() < 0.01);
+    assert!((right_bar_x - 305.0).abs() < 0.01);
+}

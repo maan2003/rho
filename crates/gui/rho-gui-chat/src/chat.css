@@ -105,7 +105,7 @@
   --rho-column-overhang: 1.4;
   --rho-column-snap: 0.25;
   scrollbar-color: var(--attention) transparent;
-  --rho-scroll-marks: 10px 18px;
+  --rho-scroll-marks: 10px 18px 21px;
 }
 /* A part's blocks are the words' own, so columns break between them. */
 .message .words .part { display: contents; }

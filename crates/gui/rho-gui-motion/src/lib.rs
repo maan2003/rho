@@ -272,6 +272,38 @@ pub fn select_line<L: Letters + ?Sized>(text: &L, selection: Selection<L::At>) -
     }
 }
 
+/// Whole lines of text covering `selection` (`shift-v` / linewise extend):
+/// keeps the direction when `head` is above `anchor`'s line, and stays
+/// forward on a single line or going down.
+pub fn extend_lines<L: Letters + ?Sized>(
+    text: &L,
+    selection: Selection<L::At>,
+) -> Selection<L::At> {
+    let (a_first, a_last) = text_line(text, selection.anchor);
+    let (h_first, h_last) = text_line(text, selection.head);
+    if h_first < a_first {
+        Selection {
+            anchor: a_last,
+            head: h_first,
+        }
+    } else {
+        Selection {
+            anchor: a_first,
+            head: h_last,
+        }
+    }
+}
+
+/// Steps `at` down (`forward`) or up one line of text (`j`/`k` in `V`),
+/// returning `None` at the text's edge.
+pub fn step_text_line<L: Letters + ?Sized>(text: &L, at: L::At, forward: bool) -> Option<L::At> {
+    let (first, last) = text_line(text, at);
+    match forward {
+        true => text.next(last).map(|next| text_line(text, next).1),
+        false => text.previous(first).map(|prev| text_line(text, prev).0),
+    }
+}
+
 /// `gs`: the first letter of the line of text that is not a space.
 pub fn first_letter<L: Letters + ?Sized>(text: &L, at: L::At) -> L::At {
     let (mut first, last) = text_line(text, at);

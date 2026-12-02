@@ -5,8 +5,8 @@
 
 use rho_gui_motion::Letters;
 pub(crate) use rho_gui_motion::{
-    Find, Object, find_letter, first_letter, line_end, next_word_end, next_word_start, object,
-    previous_word_start, select_line, text_line,
+    Find, Object, extend_lines, find_letter, first_letter, line_end, next_word_end,
+    next_word_start, object, previous_word_start, select_line, step_text_line, text_line,
 };
 
 use crate::page::{At, Page};

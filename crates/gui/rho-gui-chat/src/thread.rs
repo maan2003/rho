@@ -3,8 +3,8 @@
 //!
 //! The thread's items are its draft, first, and its messages, each read
 //! whole (`window.Screen`'s `Read` surface, [`rho_gui_reading`]): a thread
-//! with messages opens with the focus on its newest, message 1, and one
-//! with none, fresh, in the draft in `INS`. On the draft `NOR`'s keys are
+//! opens with the focus on its draft (in `NOR` when it has messages, and
+//! in `INS` when fresh with none). On the draft `NOR`'s keys are
 //! the draft's own Helix keys, as in rho-gui's one editor, but for those
 //! that leave it and `enter`, which sends as while writing (`shift-enter`
 //! writes a new line): `j` off its last line steps onto the newest
@@ -858,24 +858,22 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
             return;
         }
         let left = || lefts.and_then(|lefts| lefts.get(which));
-        // A thread with messages opens on its newest, message 1, so `f`,
-        // `h`, `l`, `y`, `>` and `enter` act on the first key; one with
-        // none opens on its draft.
+        // A thread opens on its draft at the top (with the newest message
+        // right below it), unless returning with no unseen news.
         match before {
             None => match left() {
                 Some((seen, left)) if seen == through => reader.back(left),
-                _ => reader.first(),
+                _ => reader.leave(),
             },
             // Brought back into view after news, from a deal or Places,
-            // it opens on the newest: as the page reads it, or as the hand
-            // knows of it before the page, hidden, has read it.
+            // it opens at the top on its draft, with the newest message
+            // visible right below it.
             Some(before)
                 if !before.shown
                     && (before.through != through || frame.unseen(&which.address())) =>
             {
                 hid.set(None);
                 reader.leave();
-                reader.first();
             }
             Some(before) if !before.shown => {
                 if let Some(left) = hid.write().take() {
@@ -1475,7 +1473,15 @@ pub fn Thread(ScreenProps { address }: ScreenProps) -> Element {
                 commands
             })
             .point(move || under().map(|(message, _)| message.address()))
-            .selecting(move || reader.extending())
+            .selecting(move || {
+                if rewrite.what().is_some() {
+                    rewrite.editor.extending()
+                } else if matches!(reader.focus(), Focus::Above) {
+                    editor.extending()
+                } else {
+                    reader.extending()
+                }
+            })
     });
 
     // Only the messages near the view are in the page; the reader reaches

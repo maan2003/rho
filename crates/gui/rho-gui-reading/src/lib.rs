@@ -339,6 +339,9 @@ enum Act {
     Back(Left),
     /// `v`: motions extend the selection, or no longer do.
     Extend,
+    /// `V` (`shift-v`): motions extend the selection by whole lines, or no
+    /// longer do.
+    ExtendLine,
     /// [`Reader::redraw`].
     Redraw,
     /// [`Reader::click`].
@@ -599,6 +602,7 @@ fn inside_key(
                 return Took::Waits;
             }
             "v" => Act::Extend,
+            "V" => Act::ExtendLine,
             ";" => Act::Collapse,
             "n" => Act::Next {
                 backward: false,
@@ -700,6 +704,8 @@ struct State {
     sought: Option<usize>,
     /// The last search's count, region by region.
     tally: Tally,
+    /// `V` (`shift-v`): extending by whole lines rather than letters.
+    linewise: bool,
 }
 
 impl State {
@@ -727,6 +733,7 @@ impl State {
             listed: None,
             sought: None,
             tally: Tally::default(),
+            linewise: false,
         }
     }
 }
@@ -961,16 +968,6 @@ impl Reader {
     /// scrolls to the top.
     pub fn leave(&self) {
         self.queue(Act::Top);
-    }
-
-    /// Puts the focus from above the regions onto the first, as `j` does
-    /// there, the window where it is: a thread opens on its newest
-    /// message.
-    pub fn first(&self) {
-        self.queue(Act::Item {
-            down: true,
-            count: 1,
-        });
     }
 
     /// `>`: quotes the region the focus is on whole, or inside it the
@@ -1445,16 +1442,7 @@ impl Reader {
                     .region()
                     .and_then(|key| regions.iter().find(|(kept, _)| kept == key))
                 {
-                    let lefts = {
-                        let page = read_page(&doc, &regions, listed.as_deref());
-                        page.regions
-                            .iter()
-                            .position(|region| Some(region.key.as_str()) == focus.region())
-                            .map_or_else(Vec::new, |index| line_lefts(&page, index))
-                    };
-                    for _ in 0..count {
-                        step_column(&mut doc, node, &lefts, right);
-                    }
+                    step_column(&mut doc, node, right, count);
                 }
             }
             Act::Last => {
@@ -1515,12 +1503,20 @@ impl Reader {
                 .unwrap_or_default(),
         };
         let extending = *self.extending.peek();
-        let moved = |to: Selection| match extending {
-            true => Selection {
+        let linewise = extending && state.linewise;
+        let moved = |to: Selection| match (extending, linewise) {
+            (true, true) => motion::extend_lines(
+                &page,
+                Selection {
+                    anchor: selection.map_or(to.anchor, |selection| selection.anchor),
+                    head: to.head,
+                },
+            ),
+            (true, false) => Selection {
                 anchor: selection.map_or(to.anchor, |selection| selection.anchor),
                 head: to.head,
             },
-            false => to,
+            (false, _) => to,
         };
         // Where the focus goes, when the act moves it from one region to
         // another; a search on the items goes on to the region it landed
@@ -1570,6 +1566,7 @@ impl Reader {
             }
             Act::Out => {
                 reveal = false;
+                state.linewise = false;
                 self.extend(false);
                 to_focus = focus.stepped_out();
                 selection.map(|selection| Selection::point(selection.head))
@@ -1604,7 +1601,7 @@ impl Reader {
             Act::Move(motion, count) => {
                 let mut next = selection;
                 for _ in 0..count {
-                    let (to, keep) = self.motion(&page, next, motion, state.column);
+                    let (to, keep) = self.motion(&page, next, motion, state.column, linewise);
                     column = keep.or(column);
                     match to {
                         Some(to) => next = Some(moved(to)),
@@ -1626,8 +1623,26 @@ impl Reader {
             }
             Act::Extend => {
                 reveal = false;
-                self.extend(selection.is_some() && !extending);
+                if extending && state.linewise {
+                    state.linewise = false;
+                } else {
+                    state.linewise = false;
+                    self.extend(selection.is_some() && !extending);
+                }
                 selection
+            }
+            Act::ExtendLine => {
+                reveal = false;
+                if extending && state.linewise {
+                    state.linewise = false;
+                    self.extend(false);
+                    selection
+                } else {
+                    let on = selection.is_some();
+                    state.linewise = on;
+                    self.extend(on);
+                    selection.map(|selection| motion::extend_lines(&page, selection))
+                }
             }
             // Acted on before the page is read.
             Act::Redraw | Act::Note | Act::Hold | Act::Tally => {
@@ -1675,7 +1690,10 @@ impl Reader {
                 state.hidden = !shown;
                 selection
             }
-            Act::Collapse => selection.map(|selection| Selection::point(selection.head)),
+            Act::Collapse => {
+                state.linewise = false;
+                selection.map(|selection| Selection::point(selection.head))
+            }
             Act::Flip => selection.map(|selection| Selection {
                 anchor: selection.head,
                 head: selection.anchor,
@@ -1948,6 +1966,7 @@ impl Reader {
             head: spot(&page, now.head),
         });
         if next.is_none() || !inside {
+            state.linewise = false;
             self.extend(false);
         }
         let shown = next.filter(|_| !state.hidden && inside);
@@ -2026,6 +2045,7 @@ impl Reader {
         selection: Option<Selection>,
         motion: Motion,
         column: Option<f32>,
+        linewise: bool,
     ) -> (Option<Selection>, Option<f32>) {
         let last_line = || {
             let root = page.roots.len().checked_sub(1)?;
@@ -2041,6 +2061,10 @@ impl Reader {
         match motion {
             Motion::Left => (point(page.previous(head)), None),
             Motion::Right => (point(page.next(head)), None),
+            Motion::Down | Motion::Up if linewise => (
+                point(motion::step_text_line(page, head, motion == Motion::Down)),
+                None,
+            ),
             Motion::Down | Motion::Up => {
                 let x = column.unwrap_or_else(|| page.letter(head).x);
                 let by = if motion == Motion::Down { 1 } else { -1 };
@@ -2384,54 +2408,59 @@ fn page_row(page: &Page) -> f64 {
         .map_or(1.0, |row| f64::from(row).max(1.0))
 }
 
-/// Where the columns of the region at `index` start, in viewport pixels:
-/// each line's left edge, once.
-fn line_lefts(page: &Page, index: usize) -> Vec<f32> {
-    let mut lefts: Vec<f32> = page.regions[index]
-        .roots
-        .clone()
-        .flat_map(|root| {
-            let root = &page.roots[root];
-            (0..root.line_count()).map(move |line| root.line(line).left)
-        })
-        .collect();
-    lefts.sort_by(f32::total_cmp);
-    lefts.dedup_by(|a, b| (*a - *b).abs() < 1.0);
-    lefts
+/// Where the columns of `strip`'s multicol layout start, in scroll-content
+/// pixels: `0`, one column pitch, two pitches, and so on. Reading the
+/// multicol layout directly rather than the lines' left edges keeps lists,
+/// quotes, code blocks and tables from adding false stops between columns.
+fn column_edges(doc: &BaseDocument, strip: NodeId) -> Vec<f64> {
+    let mut stack = vec![strip];
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        if let Some(columns) = node
+            .element_data()
+            .and_then(|element| element.multicol.as_deref())
+            && columns.column_count > 1
+        {
+            return (0..columns.column_count)
+                .map(|column| f64::from(columns.column_x(column)))
+                .collect();
+        }
+        stack.extend(node.children.iter().rev().copied());
+    }
+    Vec::new()
 }
 
-/// Scrolls the strip of columns in the region `node` sideways a column
-/// (`right`, or back), so it rests on the next column's left edge among
-/// the lines' `lefts`; at either end it stays.
-fn step_column(doc: &mut BaseDocument, node: NodeId, lefts: &[f32], right: bool) {
+/// Scrolls the strip of columns in the region `node` sideways `count`
+/// columns (`right`, or back), resting on each column's left edge; at
+/// either end it stays.
+fn step_column(doc: &mut BaseDocument, node: NodeId, right: bool, count: usize) {
     let Some(strip) = strip_in(doc, node) else {
         return;
     };
-    let Some(scrolled) = doc.get_node(strip).map(|node| *node.scroll_offset()) else {
+    let edges = column_edges(doc, strip);
+    if edges.is_empty() {
         return;
-    };
-    // Each column's left edge, as the offset that puts it at the strip's
-    // left: the first column's rests at 0.
-    let Some(&first) = lefts.first() else {
-        return;
-    };
-    let first = f64::from(first) + scrolled.x;
-    let edges: Vec<f64> = lefts
-        .iter()
-        .map(|&left| f64::from(left) + scrolled.x - first)
-        .collect();
-    let to = match right {
-        true => edges
-            .iter()
-            .copied()
-            .find(|&edge| edge > scrolled.x + f64::from(EDGE)),
-        false => edges
-            .iter()
-            .copied()
-            .rev()
-            .find(|&edge| edge < scrolled.x - f64::from(EDGE)),
-    };
-    if let Some(to) = to {
+    }
+    for _ in 0..count {
+        let Some(scrolled) = doc.get_node(strip).map(|node| *node.scroll_offset()) else {
+            return;
+        };
+        let to = match right {
+            true => edges
+                .iter()
+                .copied()
+                .find(|&edge| edge > scrolled.x + f64::from(EDGE)),
+            false => edges
+                .iter()
+                .copied()
+                .rev()
+                .find(|&edge| edge < scrolled.x - f64::from(EDGE)),
+        };
+        let Some(to) = to else {
+            break;
+        };
         doc.scroll_to(strip, to, scrolled.y, ScrollBehavior::Instant);
     }
 }
@@ -3656,19 +3685,59 @@ mod tests {
         doc.resolve(0.0);
         let window = doc.query_selector("#window").unwrap().unwrap();
         let strip = doc.query_selector("#strip").unwrap().unwrap();
-        let left = doc.get_client_bounding_rect(strip).unwrap().x as f32;
         let mut moves = Vec::new();
         for right in [true, true, true, true, false, false, false] {
-            let scrolled = doc.get_node(strip).unwrap().scroll_offset().x as f32;
-            // The four columns' lines, where they are as the strip is
-            // scrolled now.
-            let lefts: Vec<f32> = (0..4)
-                .map(|column| left + 120.0 * column as f32 - scrolled)
-                .collect();
-            step_column(&mut doc, window, &lefts, right);
+            step_column(&mut doc, window, right, 1);
             moves.push(doc.get_node(strip).unwrap().scroll_offset().x);
         }
         assert_eq!(moves, [120.0, 240.0, 240.0, 240.0, 120.0, 0.0, 0.0]);
+        // A count steps several columns at once.
+        step_column(&mut doc, window, true, 2);
+        assert_eq!(doc.get_node(strip).unwrap().scroll_offset().x, 240.0);
+        step_column(&mut doc, window, false, 2);
+        assert_eq!(doc.get_node(strip).unwrap().scroll_offset().x, 0.0);
+    }
+
+    /// Indented lists and code blocks inside columns do not add false
+    /// horizontal stops: `l` and `h` move strictly column to column.
+    #[test]
+    fn h_and_l_ignore_indented_blocks_inside_columns() {
+        fn indented_strip() -> Element {
+            rsx! {
+                div { id: "window", style: "height: 100px; overflow-y: auto",
+                    div {
+                        id: "strip",
+                        style: "width: 220px; height: 40px; overflow-x: auto; overflow-y: hidden; column-width: 100px; column-gap: 20px; font-size: 16px; line-height: 20px",
+                        p { style: "margin: 0", "one" }
+                        p { style: "margin: 0; padding-left: 24px", "indented" }
+                        p { style: "margin: 0; padding-left: 12px", "three" }
+                        p { style: "margin: 0; padding-left: 36px", "four" }
+                        p { style: "margin: 0", "five" }
+                        p { style: "margin: 0; padding-left: 18px", "six" }
+                        p { style: "margin: 0", "seven" }
+                        p { style: "margin: 0", "eight" }
+                    }
+                }
+            }
+        }
+        let mut doc = DioxusDocument::new(
+            VirtualDom::new(indented_strip),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+                ..Default::default()
+            },
+        );
+        doc.initial_build();
+        let mut doc = doc.inner_mut();
+        doc.resolve(0.0);
+        let window = doc.query_selector("#window").unwrap().unwrap();
+        let strip = doc.query_selector("#strip").unwrap().unwrap();
+        let mut moves = Vec::new();
+        for right in [true, true, false, false] {
+            step_column(&mut doc, window, right, 1);
+            moves.push(doc.get_node(strip).unwrap().scroll_offset().x);
+        }
+        assert_eq!(moves, [120.0, 240.0, 120.0, 0.0]);
     }
 
     /// `y` takes a message whole as its list holds it, not as the page

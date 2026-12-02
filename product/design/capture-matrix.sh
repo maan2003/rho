@@ -162,7 +162,7 @@ shot thread-stuck-draft-new \
     "Scrolled back in the long thread: the draft stays at the edge, and '↑ new' marks a message that came in"
 
 keys 'key:space' 'key:f' 'wait:300' 'text:retry budget' 'wait:400' 'key:enter' 'wait:1100' \
-    'key:f' 'wait:400'
+    'key:j' 'key:f' 'wait:400'
 shot thread-mock-hints \
     "Retry budget thread with live Preact Mock island and single-key 'f' home-row hint labels over controls"
 keys 'key:escape' 'wait:200'

@@ -277,7 +277,49 @@ impl CodeEditor {
             let covered: Vec<Rect> = (labels.iter())
                 .flat_map(|label| label.covers.iter().copied())
                 .collect();
-            draw_layout(scene, layout, line_transform, None, &covered, ink);
+            // A transparent `caret_text` cuts the letter out of the block, so what is behind the
+            // editor shows through it: clear the line's own glyphs under each block first, or the
+            // letter drawn below shows back through the block's cut-out in the block's own colour.
+            let cut = self.focused
+                && self.caret_visible
+                && self.caret_shape == CaretShape::Block
+                && theme.caret_text.components[3] == 0.0;
+            if cut && !carets.is_empty() {
+                scene.push_layer(
+                    Fill::NonZero,
+                    Mix::Normal,
+                    1.0,
+                    transform,
+                    &bounds,
+                    None,
+                    None,
+                );
+                draw_layout(scene, layout, line_transform, None, &covered, ink);
+                for &(origin, width, _) in &carets {
+                    let rect = Rect::from_origin_size(origin, Size::new(width, lh));
+                    scene.push_layer(
+                        Fill::NonZero,
+                        Compose::DestOut,
+                        1.0,
+                        line_transform,
+                        &rect,
+                        None,
+                        None,
+                    );
+                    scene.fill(
+                        Fill::NonZero,
+                        line_transform,
+                        Color::BLACK,
+                        None,
+                        &rect,
+                        AntiAliasing::Enabled,
+                    );
+                    scene.pop_layer();
+                }
+                scene.pop_layer();
+            } else {
+                draw_layout(scene, layout, line_transform, None, &covered, ink);
+            }
 
             if let Some((col, p)) = &preedit {
                 let end = col + p.text.len();
@@ -300,8 +342,6 @@ impl CodeEditor {
                     // A transparent `caret_text` cuts the letter out of the block, so what is
                     // behind the editor shows through it: the block and its cut are a group of
                     // their own.
-                    let cut = self.caret_shape == CaretShape::Block
-                        && theme.caret_text.components[3] == 0.0;
                     if cut {
                         scene.push_layer(
                             Fill::NonZero,

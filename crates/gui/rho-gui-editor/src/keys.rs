@@ -92,6 +92,8 @@ pub(crate) struct Keys {
     found: Option<(Find, char)>,
     /// Where the edits were, for `g;` and `g,`.
     changes: changes::ChangeList,
+    /// `V` (`shift-v`): extending by whole lines rather than letters.
+    linewise: bool,
 }
 
 /// A request for the clipboard the editor waits on, and what its text
@@ -282,6 +284,8 @@ enum Act {
     GoToChange { older: bool, count: usize },
     /// `v`.
     Extend,
+    /// `V` (`shift-v`): select whole lines and extend by whole lines.
+    ExtendLine,
     /// `escape` while extending.
     StopExtending,
     /// `r` and its letter over every letter selected but a break.
@@ -407,6 +411,7 @@ impl Act {
             | Act::Flip
             | Act::GoToChange { .. }
             | Act::Extend
+            | Act::ExtendLine
             | Act::Yank(_)
             | Act::StopExtending
             | Act::Repeat(_)
@@ -747,6 +752,7 @@ fn act_with(
             }),
             ";" => Some(Act::Collapse),
             "v" => Some(Act::Extend),
+            "V" => Some(Act::ExtendLine),
             "y" => Some(Act::Yank(register)),
             // Back to writing where the text comes from, not into it.
             "i" | "a" | "I" | "A" if read_only => Some(Act::Run(Vec::new(), true)),
@@ -904,6 +910,9 @@ impl Core {
         {
             last.typed = typed(&before, &self.editor.text());
         }
+        if !*extending {
+            self.keys.linewise = false;
+        }
         let scrolls = self.height == Height::Fill;
         let act = act(
             &mut self.keys,
@@ -922,6 +931,7 @@ impl Core {
         };
         if act.ends_extending() {
             *extending = false;
+            self.keys.linewise = false;
         }
         if act == Act::Select {
             return (NormalKey::Select, false);
@@ -1434,7 +1444,16 @@ impl Core {
     fn act(&mut self, act: Act, extending: &mut bool) -> (bool, bool) {
         let text = self.editor.text();
         let selections = self.selections(&text);
-        match act {
+        let snaps_lines = matches!(
+            act,
+            Act::Move(..)
+                | Act::Jump(..)
+                | Act::FindAgain { .. }
+                | Act::Page { .. }
+                | Act::Window(..)
+                | Act::Run(_, false)
+        );
+        let result = match act {
             Act::Wait => (false, false),
             Act::ShowJumps => {
                 self.keys.pending = self.show_jumps(&text, &selections).map(Pending::Jump);
@@ -1442,6 +1461,31 @@ impl Core {
             }
             Act::Jump(word) => {
                 self.jump(&text, word, *extending);
+                (false, false)
+            }
+            Act::Move(motion @ (Motion::Up | Motion::Down), count)
+                if *extending && self.keys.linewise =>
+            {
+                if !text.is_empty() {
+                    let forward = motion == Motion::Down;
+                    self.each(&text, |from| {
+                        let mut head = text.letter(from.head, from.head);
+                        for _ in 0..count {
+                            let Some(next) = rho_gui_motion::step_text_line(&*text, head, forward)
+                            else {
+                                break;
+                            };
+                            head = next;
+                        }
+                        rho_gui_motion::extend_lines(
+                            &*text,
+                            Selection {
+                                anchor: text.letter(from.anchor, from.anchor),
+                                head,
+                            },
+                        )
+                    });
+                }
                 (false, false)
             }
             Act::Move(motion @ (Motion::Up | Motion::Down), count) => {
@@ -1537,6 +1581,7 @@ impl Core {
                 (false, false)
             }
             Act::Collapse => {
+                self.keys.linewise = false;
                 self.each(&text, |selection| Selection::point(selection.head));
                 (false, false)
             }
@@ -1548,10 +1593,37 @@ impl Core {
                 (false, false)
             }
             Act::Extend => {
-                *extending = !*extending;
+                if *extending && self.keys.linewise {
+                    self.keys.linewise = false;
+                } else {
+                    *extending = !*extending;
+                    self.keys.linewise = false;
+                }
                 (false, false)
             }
-            Act::StopExtending => (false, false),
+            Act::ExtendLine => {
+                if *extending && self.keys.linewise {
+                    *extending = false;
+                    self.keys.linewise = false;
+                } else {
+                    *extending = true;
+                    self.keys.linewise = true;
+                    if !text.is_empty() {
+                        self.each(&text, |selection| {
+                            let selection = Selection {
+                                anchor: text.letter(selection.anchor, selection.anchor),
+                                head: text.letter(selection.head, selection.head),
+                            };
+                            rho_gui_motion::extend_lines(&*text, selection)
+                        });
+                    }
+                }
+                (false, false)
+            }
+            Act::StopExtending => {
+                self.keys.linewise = false;
+                (false, false)
+            }
             Act::Replace(letter) => {
                 let changed = self.rewrite(&text, |taken| {
                     taken
@@ -1842,7 +1914,17 @@ impl Core {
             }
             // `normal_key` hands it to the screen.
             Act::Select => (false, false),
+        };
+        if snaps_lines && *extending && self.keys.linewise && !text.is_empty() {
+            self.each(&text, |selection| {
+                let selection = Selection {
+                    anchor: text.letter(selection.anchor, selection.anchor),
+                    head: text.letter(selection.head, selection.head),
+                };
+                rho_gui_motion::extend_lines(&*text, selection)
+            });
         }
+        result
     }
 
     /// Writes `with` of the letters each selection takes in their place,
