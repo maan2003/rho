@@ -73,8 +73,9 @@ fn timestamp(at: UnixMs) -> Timestamp {
 }
 
 /// The repositories `allow main pushes` acts on from the place in view:
-/// those of the thread in view, or every one known when it is no thread
-/// or meets no workset that reached one.
+/// those of the thread in view, the one its label binds too before any
+/// git reached it ([`rho_chat::main_pushes::MainPushes::of_thread`]), or
+/// every one known when it is no thread or meets none.
 fn targets(frame: Frame, model: Model) -> Among {
     let main_pushes = model.main_pushes.peek();
     let thread = frame.here().and_then(|here| ThreadId::from_address(&here));
@@ -206,9 +207,9 @@ fn allow(frame: Frame, model: Model, via: Via, typed: Option<String>) {
 }
 
 /// Hands the lease to the target's host, which holds it for `lasts` from
-/// when it grants it, on its own clock. The grant is said in the thread in
-/// view when that thread meets the target's agents, and settles its card
-/// through what the user saw there, as a reply does.
+/// when it grants it, on its own clock. The grant is said in the thread it
+/// is for ([`Lease::said_in`]), and settles its card through what the user
+/// saw there, as a reply does.
 fn grant(frame: Frame, model: Model, target: Lease, said: String, lasts: SignedDuration) {
     let Some(link) = frame.link(target.host) else {
         return frame.echo(format!(
@@ -229,13 +230,12 @@ fn grant(frame: Frame, model: Model, target: Lease, said: String, lasts: SignedD
     });
 }
 
-/// The thread in view, when the grant is for one of its workset's
-/// repositories, with the card there as far as its column showed it.
+/// The thread the grant is for: the one in view when it meets the
+/// target's workset, else the one the user picked the target for; with
+/// the card there as far as its column showed it.
 fn asked_in(frame: Frame, target: &Lease) -> Option<AskedIn> {
-    let thread = frame
-        .here()
-        .and_then(|here| ThreadId::from_address(&here))
-        .filter(|thread| target.threads.contains(thread))?;
+    let here = frame.here().and_then(|here| ThreadId::from_address(&here));
+    let thread = target.said_in(here)?;
     let settles = frame.seen_through(&thread.address()).and_then(|seen| {
         let mail = crate::mailbox(frame)?;
         let mail = mail.peek();

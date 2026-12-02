@@ -601,9 +601,9 @@ mod main_push_tests {
     }
 
     /// A grant is said where it was asked, settling the card seen there,
-    /// when the workset's agents read that thread, and is refused when
-    /// they do not; asked from elsewhere, it is said where the refused
-    /// agent works now, not where it began.
+    /// when the workset's agents read that thread, refused or not yet, and
+    /// is refused when they do not; asked from elsewhere, it is said where
+    /// the refused agent works now, not where it began.
     #[test]
     fn a_grant_is_said_in_the_thread_it_was_asked_in() {
         use rho_agent_hosts::protocol::AskedIn;
@@ -642,6 +642,12 @@ mod main_push_tests {
             Some((thread(20), settles))
         );
         assert!(note_thread(asked(30), Some(refused), &agents, readers, thread_of).is_err());
+        // Granted up front, before any push was refused: said and settled
+        // where it was asked, not in the lead's thread.
+        assert_eq!(
+            note_thread(asked(20), None, &agents, readers, thread_of).unwrap(),
+            Some((thread(20), settles))
+        );
         assert_eq!(
             note_thread(None, Some(refused), &agents, readers, thread_of).unwrap(),
             Some((thread(20), None))

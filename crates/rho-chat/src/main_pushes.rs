@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rho_agent_hosts::HostId;
 use rho_agent_hosts::protocol::{self, Repo, WorksetRepo};
-use rho_agent_types::{AgentId, UnixMs, WorksetId};
+use rho_agent_types::{AgentId, LabelBinding, UnixMs, WorksetId};
 use rho_agents_client::map::AgentMap;
 
 use crate::ThreadId;
@@ -40,6 +40,22 @@ impl Target {
     /// Whether its lease still holds at `now`.
     pub fn leased(&self, now: UnixMs) -> bool {
         self.lease_until.is_some_and(|until| until > now)
+    }
+
+    /// The thread a grant to it is said in, and settles: the thread in
+    /// view (`here`) when the workset is met there, else the one thread it
+    /// is met in, which the user picked it for, never the unrelated thread
+    /// in view. Met in several threads, none: the host says it where the
+    /// agent it answers works.
+    pub fn said_in(&self, here: Option<ThreadId>) -> Option<ThreadId> {
+        match (
+            here.filter(|here| self.threads.contains(here)),
+            &self.threads[..],
+        ) {
+            (Some(here), _) => Some(here),
+            (None, [only]) => Some(*only),
+            (None, _) => None,
+        }
     }
 }
 
@@ -87,20 +103,9 @@ impl MainPushes {
             } in &heard.repos
             {
                 let agents = map.workset_agents(*workset);
-                let threads: BTreeSet<ThreadId> = chat
-                    .into_iter()
-                    .flat_map(|chat| {
-                        agents.iter().filter_map(move |agent| {
-                            let message = chat.meeting_thread(*agent, |agent| {
-                                map.participant(endpoint, agent)?.parent
-                            })?;
-                            Some(ThreadId {
-                                host: endpoint,
-                                message,
-                            })
-                        })
-                    })
-                    .collect();
+                let threads = chat
+                    .map(|chat| meeting_threads(map, chat, endpoint, &agents))
+                    .unwrap_or_default();
                 targets.push(Target {
                     host,
                     workset: *workset,
@@ -108,20 +113,92 @@ impl MainPushes {
                     lease_until: *lease_until,
                     refused_at: *refused_at,
                     agents,
-                    threads: threads.into_iter().collect(),
+                    threads,
                 });
             }
         }
         targets
     }
 
-    /// The targets of `thread`: those whose workset's agents it meets.
+    /// The targets of `thread`: those whose workset's agents it meets,
+    /// and before any of their git reached it, the GitHub repository a
+    /// label of the thread binds for each workset of the agents it meets,
+    /// so a lease can be granted before a push is refused.
     pub fn of_thread(&self, map: &AgentMap, mail: &Mailbox, thread: ThreadId) -> Vec<Target> {
-        self.targets(map, mail)
+        let mut targets: Vec<Target> = self
+            .targets(map, mail)
             .into_iter()
             .filter(|target| target.threads.contains(&thread))
-            .collect()
+            .collect();
+        let Some(chat) = mail.chat(thread.host) else {
+            return targets;
+        };
+        let Some(host) = map
+            .hosts()
+            .map(|(host, _)| host)
+            .find(|host| map.host_endpoint(*host) == Some(thread.host))
+        else {
+            return targets;
+        };
+        let bound: BTreeSet<Repo> = chat
+            .labels_of(thread.message)
+            .iter()
+            .filter_map(|label| match chat.binding(label)? {
+                LabelBinding::Repo(address) => Repo::on_github(address),
+                _ => None,
+            })
+            .collect();
+        let worksets: BTreeSet<WorksetId> = map
+            .host_agents(host)
+            .into_iter()
+            .filter(|agent| meeting_threads(map, chat, thread.host, &[*agent]) == [thread])
+            .filter_map(|agent| map.agent_workset(agent))
+            .collect();
+        for workset in worksets {
+            for repo in &bound {
+                if targets
+                    .iter()
+                    .any(|target| target.workset == workset && target.repo == *repo)
+                {
+                    continue;
+                }
+                let agents = map.workset_agents(workset);
+                let threads = meeting_threads(map, chat, thread.host, &agents);
+                targets.push(Target {
+                    host,
+                    workset,
+                    repo: repo.clone(),
+                    lease_until: None,
+                    refused_at: None,
+                    agents,
+                    threads,
+                });
+            }
+        }
+        targets
     }
+}
+
+/// The threads of `endpoint`'s `chat` the user meets `agents` in, each
+/// once: an agent another made is met in its maker's.
+fn meeting_threads(
+    map: &AgentMap,
+    chat: &crate::HostChat,
+    endpoint: rho_agent_types::EndpointId,
+    agents: &[AgentId],
+) -> Vec<ThreadId> {
+    let threads: BTreeSet<ThreadId> = agents
+        .iter()
+        .filter_map(|agent| {
+            let message =
+                chat.meeting_thread(*agent, |agent| map.participant(endpoint, agent)?.parent)?;
+            Some(ThreadId {
+                host: endpoint,
+                message,
+            })
+        })
+        .collect();
+    threads.into_iter().collect()
 }
 
 /// What a thread with `targets` is marked with at `now`: the lease that
@@ -300,6 +377,177 @@ mod tests {
                 default: Some(0)
             }
         );
+    }
+
+    /// A grant picked for another thread's workset is said in that
+    /// thread, not the one in view; from a thread that meets the workset,
+    /// there; a workset met in several threads and picked from elsewhere
+    /// is the host's to place.
+    #[test]
+    fn a_grant_is_said_in_the_picked_thread() {
+        let theirs = target(1, "acme/rho", &[2]);
+        assert_eq!(theirs.said_in(Some(thread(1))), Some(thread(2)));
+        assert_eq!(theirs.said_in(None), Some(thread(2)));
+        let shared = target(1, "acme/rho", &[2, 3]);
+        assert_eq!(shared.said_in(Some(thread(3))), Some(thread(3)));
+        assert_eq!(shared.said_in(Some(thread(1))), None);
+        assert_eq!(target(1, "acme/rho", &[]).said_in(Some(thread(1))), None);
+    }
+
+    /// A thread whose label binds a GitHub repository can be granted a
+    /// lease on it before any push was refused, or any git of its workset
+    /// reached it: at once, when one workset is met there alone; a thread
+    /// with two worksets asks. What the host heard of the pair stands in
+    /// its place, and a thread with no such label has none.
+    #[test]
+    fn a_label_bound_repo_is_a_target_before_any_refusal() {
+        use rho_agent_hosts::Link;
+        use rho_agent_types::{
+            Address, AgentIdDomain, ChatEvent, ChatRecord, ChatSeq, ContentPart, EndpointId,
+            LabelName, MessageId, RuntimeCatalogue, Voice,
+        };
+        use rho_agents_client::identity::{AgentIdentity, MirroredAgent};
+
+        use crate::stream::MailEvent;
+
+        let endpoint = EndpointId([7; 32]);
+        let host = HostId(0);
+        let agent = |n| AgentId::from_counter(n, &AgentIdDomain(0)).unwrap();
+        let record = |seq: u64, event| ChatRecord {
+            seq: ChatSeq(seq),
+            at: UnixMs(seq),
+            event,
+        };
+        let id = |n| MessageId(ChatSeq(n));
+        let posted = |seq: u64| {
+            record(
+                seq,
+                ChatEvent::Posted {
+                    parent: None,
+                    retry_of: None,
+                    thread_reply: None,
+                    from: Address::User,
+                    voice: Voice::Message,
+                    content: vec![ContentPart::Text {
+                        text: format!("thread {seq}"),
+                    }],
+                },
+            )
+        };
+        let tide = LabelName::parse("tide").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut mail, _) = Mailbox::open(rho_db::client::open(dir.path()).unwrap()).unwrap();
+        mail.streams(host, "lab", Some(endpoint), &Link::detached());
+        mail.heard(MailEvent::Hello {
+            host,
+            endpoint,
+            head: ChatSeq(0),
+            fresh: false,
+            runtimes: RuntimeCatalogue::host(),
+        });
+        mail.heard(MailEvent::Records {
+            host,
+            records: vec![
+                posted(1),
+                posted(2),
+                record(
+                    3,
+                    ChatEvent::Label {
+                        name: tide.clone(),
+                        binding: Some(LabelBinding::Repo("git@github.com:Acme/Tide.git".into())),
+                    },
+                ),
+                record(
+                    4,
+                    ChatEvent::Tagged {
+                        thread: id(1),
+                        labels: vec![tide],
+                    },
+                ),
+                record(
+                    5,
+                    ChatEvent::Joined {
+                        thread: id(1),
+                        agent: agent(1),
+                    },
+                ),
+                record(
+                    6,
+                    ChatEvent::Joined {
+                        thread: id(2),
+                        agent: agent(2),
+                    },
+                ),
+            ],
+        });
+        let mut map = AgentMap::default();
+        map.attach_host(host, "lab".into());
+        map.set_host_data(host, 0, endpoint, 3);
+        let told = |n: u64| {
+            let mut identity = AgentIdentity::for_test(agent(n), Default::default(), UnixMs(1));
+            identity.entry.workset = workset(n as u8);
+            MirroredAgent::new(host, identity)
+        };
+        map.told(vec![told(1), told(2)]);
+        let at = |n| ThreadId {
+            host: endpoint,
+            message: id(n),
+        };
+        let tide = Repo::parse("acme/tide").unwrap();
+        let mut pushes = MainPushes::default();
+
+        let [bound] = &pushes.of_thread(&map, &mail, at(1))[..] else {
+            panic!("one target");
+        };
+        assert_eq!(
+            (bound.host, bound.workset, &bound.repo, &bound.threads[..]),
+            (host, workset(1), &tide, &[at(1)][..])
+        );
+        assert_eq!((bound.refused_at, bound.lease_until), (None, None));
+        assert_eq!(
+            choose(Among::Thread(at(1), vec![bound.clone()])),
+            Choice::Grant(bound.clone()),
+            "granted at once, with no refusal"
+        );
+        assert_eq!(pushes.of_thread(&map, &mail, at(2)), [], "no label");
+
+        // What the host heard of the pair stands in its place.
+        pushes.heard(
+            host,
+            Some(protocol::MainPushes {
+                repos: vec![WorksetRepo {
+                    workset: workset(1),
+                    repo: tide.clone(),
+                    lease_until: None,
+                    refused_at: Some(UnixMs(9)),
+                }],
+            }),
+        );
+        let [heard] = &pushes.of_thread(&map, &mail, at(1))[..] else {
+            panic!("one target");
+        };
+        assert_eq!(heard.refused_at, Some(UnixMs(9)));
+
+        // A second workset met in the thread: the user picks.
+        mail.heard(MailEvent::Records {
+            host,
+            records: vec![record(
+                7,
+                ChatEvent::Joined {
+                    thread: id(1),
+                    agent: agent(3),
+                },
+            )],
+        });
+        map.told(vec![told(3)]);
+        pushes.heard(host, None);
+        let targets = pushes.of_thread(&map, &mail, at(1));
+        let worksets: Vec<_> = targets.iter().map(|target| target.workset).collect();
+        assert_eq!(worksets, [workset(1), workset(3)]);
+        assert!(matches!(
+            choose(Among::Thread(at(1), targets)),
+            Choice::Ask { default: None, .. }
+        ));
     }
 
     /// A holding lease marks the thread, the longest of them; one that has

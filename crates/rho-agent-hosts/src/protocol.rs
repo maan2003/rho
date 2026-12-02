@@ -106,6 +106,26 @@ impl Repo {
         }
     }
 
+    /// The GitHub repository a clone address names, however it is
+    /// written: scp-like, over ssh or https, with or without a user, a
+    /// port, `.git` or a trailing slash (`git@github.com:Acme/rho.git`,
+    /// `https://github.com/acme/rho`). `None` for one elsewhere, or a path.
+    pub fn on_github(address: &str) -> Option<Self> {
+        let address = address.trim().trim_end_matches('/');
+        let (authority, path) = match address.split_once("://") {
+            Some((_, rest)) => rest.split_once('/')?,
+            None => address
+                .split_once(':')
+                .filter(|(authority, _)| !authority.contains('/'))?,
+        };
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        let host = host.split(':').next().unwrap_or(host);
+        if !host.eq_ignore_ascii_case("github.com") {
+            return None;
+        }
+        Self::parse(path.trim_matches('/')).ok()
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -443,6 +463,36 @@ mod tests {
         }
         let forged = senax_encoder::pack(&"acme/../rho".to_owned()).unwrap();
         assert!(senax_encoder::unpack::<Repo>(&mut forged.as_ref()).is_err());
+    }
+
+    /// A clone address on GitHub names its repository however it is
+    /// spelled; one elsewhere, a path on the host, or one that names no
+    /// `owner/name` names none.
+    #[test]
+    fn a_github_clone_address_names_its_repo() {
+        for address in [
+            "git@github.com:Acme/Rho.git",
+            "ssh://git@github.com:22/acme/rho.git/",
+            "https://github.com/acme/rho",
+            "https://user@github.com/acme/rho.git",
+        ] {
+            assert_eq!(
+                Repo::on_github(address),
+                Some(repo("acme/rho")),
+                "{address}"
+            );
+        }
+        for address in [
+            "git@gitlab.com:acme/rho.git",
+            "https://github.com.evil.test/acme/rho",
+            "https://github.com/acme",
+            "https://github.com/acme/rho/tree/main",
+            "/src/acme/rho",
+            "~/acme/rho",
+            "github.com/acme/rho",
+        ] {
+            assert_eq!(Repo::on_github(address), None, "{address}");
+        }
     }
 
     /// A protocol's opening survives the envelope, and reads as no other
