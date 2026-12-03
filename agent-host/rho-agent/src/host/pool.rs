@@ -1159,6 +1159,16 @@ impl AgentPool {
         Ok(())
     }
 
+    /// A thread's canvas as the store holds it now (`chat.Canvas`).
+    pub fn canvas(&self, thread: MessageId) -> Option<rho_chat::protocol::CanvasSource> {
+        let canvas = self.db.read().canvas(thread)?;
+        Some(rho_chat::protocol::CanvasSource {
+            agent: canvas.agent,
+            version: canvas.version,
+            source: canvas.source,
+        })
+    }
+
     /// Start the process of every workset with an agent that receives
     /// `message`, but `except`, so its policy can deliver it.
     fn wake_receivers(self: &Arc<Self>, message: MessageId, except: Option<WorksetId>) {
@@ -1702,6 +1712,17 @@ impl AgentPool {
                 self.own_agent(workset, agent)?;
                 let mut write = self.db.write().await;
                 write.name(UnixMs::now(), thread, name)?;
+                write.commit();
+                PyReply::Done
+            }
+            PyRequest::Canvas {
+                agent,
+                thread,
+                source,
+            } => {
+                self.own_agent(workset, agent)?;
+                let mut write = self.db.write().await;
+                write.set_canvas(UnixMs::now(), thread, source.map(|source| (agent, source)))?;
                 write.commit();
                 PyReply::Done
             }

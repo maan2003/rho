@@ -8,8 +8,8 @@ use rho_agent::host::images;
 use rho_agent::store::{Appended, MailRead as _};
 use rho_agent_types::{ChatRecord, ChatSeq};
 use rho_chat::protocol::{
-    ClientFrame, CreateLabel, MockEvent, Name, Open, Post, RemoveLabel, RenameLabel, Request,
-    RetryStart, ServerFrame, StartThread, TagThread,
+    CanvasOf, ClientFrame, CreateLabel, MockEvent, Name, Open, Post, RemoveLabel, RenameLabel,
+    Request, RetryStart, ServerFrame, StartThread, TagThread,
 };
 use rho_db::RhoDb;
 use rho_rpc::protocol::{Answer, Call, write_frame};
@@ -260,6 +260,12 @@ where
         Request::MockEvent(call) => {
             respond(writer, call, |event: MockEvent| async move {
                 services.pool.mock_event(event).await
+            })
+            .await
+        }
+        Request::Canvas(call) => {
+            respond(writer, call, |CanvasOf { thread }| async move {
+                Ok(services.pool.canvas(thread))
             })
             .await
         }

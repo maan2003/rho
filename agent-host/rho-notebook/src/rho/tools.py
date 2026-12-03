@@ -111,6 +111,14 @@ class Chat:
         _host(_rho.edit_message, self._agent, rho_chat.ident(message), _text(text))
         return _DONE
 
+    def canvas(self, thread, source):
+        """Put a page beside `thread`'s chat: `source` is a JSX module, as a
+        mock is, drawn as a pane a sideways step from the chat. A new source
+        replaces the old; None takes the canvas away."""
+        self._thread(thread)
+        _host(_rho.set_canvas, self._agent, int(thread), None if source is None else _text(source))
+        return _DONE
+
     def delete(self, message):
         """Remove your message or flash; a message the user answered is fixed."""
         _host(_rho.delete_message, self._agent, rho_chat.ident(message))

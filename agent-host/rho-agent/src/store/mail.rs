@@ -46,6 +46,11 @@ const FIRST_THREAD: TableDefinition<AgentId, u64> = TableDefinition::new("chat_f
 const STOPS: TableDefinition<(AgentId, u64, u8), u64> = TableDefinition::new("chat_stops");
 /// A thread's given name, when it has one.
 const NAMES: TableDefinition<u64, String> = TableDefinition::new("chat_names");
+/// A thread's canvas, when it has one (`chat.Canvas`): the agent that drew
+/// it, the seq of the [`ChatEvent::Canvas`] that set it, and its source.
+/// The log names each version; only the latest source is kept, here.
+const CANVASES: TableDefinition<u64, (AgentId, u64, String)> =
+    TableDefinition::new("chat_canvases");
 
 /// `(message, latest edit/delete event)`, pointing into the log rather than
 /// copying its body. The original posting still owns the identity.
@@ -64,6 +69,15 @@ pub struct NewMessage {
     pub from: Address,
     pub voice: Voice,
     pub content: Vec<ContentPart>,
+}
+
+/// A thread's canvas as the host holds it (`chat.Canvas`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasSource {
+    pub agent: AgentId,
+    /// The seq of the [`ChatEvent::Canvas`] that set this source.
+    pub version: ChatSeq,
+    pub source: String,
 }
 
 /// A thread as a reader needs it: its messages are read separately.
@@ -109,6 +123,8 @@ pub trait MailRead {
     fn thread(&self, id: MessageId) -> Option<ThreadHead>;
     /// Whether anyone named `thread`: the user, an agent or the host.
     fn is_named(&self, thread: MessageId) -> bool;
+    /// The thread's canvas, if it has one.
+    fn canvas(&self, thread: MessageId) -> Option<CanvasSource>;
     /// A thread's `newest` latest messages, oldest first; the roots for
     /// `None`.
     fn thread_messages(&self, thread: Option<MessageId>, newest: usize) -> Vec<Message>;
@@ -208,6 +224,15 @@ impl MailRead for ReadTxn {
 
     fn is_named(&self, thread: MessageId) -> bool {
         self.open_table(NAMES).get(thread.0.0).is_some()
+    }
+
+    fn canvas(&self, thread: MessageId) -> Option<CanvasSource> {
+        let (agent, version, source) = self.open_table(CANVASES).get(thread.0.0)?.value();
+        Some(CanvasSource {
+            agent,
+            version: ChatSeq(version),
+            source,
+        })
     }
 
     fn thread_messages(&self, thread: Option<MessageId>, newest: usize) -> Vec<Message> {
@@ -588,6 +613,14 @@ pub trait MailWrite {
     /// Names a thread; empty takes the name back. A name it has logs
     /// nothing.
     fn name(&mut self, at: UnixMs, thread: MessageId, name: String) -> anyhow::Result<()>;
+    /// Sets the thread's canvas to `source`, drawn by `agent`, or with
+    /// none takes it away. Logs nothing when it already holds that.
+    fn set_canvas(
+        &mut self,
+        at: UnixMs,
+        thread: MessageId,
+        canvas: Option<(AgentId, String)>,
+    ) -> anyhow::Result<()>;
     /// Names a thread nothing has named: an existing name wins, whoever
     /// gave it. Whether the thread was named now.
     fn name_unnamed(&mut self, at: UnixMs, thread: MessageId, name: String)
@@ -991,6 +1024,7 @@ impl MailWrite for WriteTxn {
         self.open_table(INBOX);
         self.open_table(CLIENT_IDS);
         self.open_table(NAMES);
+        self.open_table(CANVASES);
         self.open_table(REVISIONS);
         self.open_table(FIRST_THREAD);
         self.open_table(STOPS);
@@ -1330,6 +1364,36 @@ impl MailWrite for WriteTxn {
         Ok(())
     }
 
+    fn set_canvas(
+        &mut self,
+        at: UnixMs,
+        thread: MessageId,
+        canvas: Option<(AgentId, String)>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(is_message(self, thread), "no message {}", thread.0.0);
+        let now = self.open_table(CANVASES).get(thread.0.0).map(|held| {
+            let (agent, _, source) = held.value();
+            (agent, source)
+        });
+        if now == canvas {
+            return Ok(());
+        }
+        let agent = canvas.as_ref().map(|(agent, _)| *agent);
+        let event = ChatEvent::Canvas { thread, agent };
+        let seq = append(self, at, event.clone());
+        self.index_mail_event(seq, &event);
+        let mut canvases = self.open_table(CANVASES);
+        match canvas {
+            Some((agent, source)) => {
+                canvases.insert(thread.0.0, (agent, seq.0, source));
+            }
+            None => {
+                canvases.remove(thread.0.0);
+            }
+        }
+        Ok(())
+    }
+
     fn name_unnamed(
         &mut self,
         at: UnixMs,
@@ -1460,6 +1524,8 @@ impl MailWrite for WriteTxn {
             // Written by no host since labels replaced projects; the
             // migration that read them left labels behind.
             ChatEvent::Project { .. } | ChatEvent::Standing { .. } | ChatEvent::Retired { .. } => {}
+            // Its source is no part of the log: `set_canvas` keeps it.
+            ChatEvent::Canvas { .. } => {}
             ChatEvent::Named { thread, name } => {
                 let mut names = self.open_table(NAMES);
                 if name.is_empty() {

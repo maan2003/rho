@@ -220,6 +220,7 @@ chat.send(text, kind, *, thread) → int                  Speak in a thread to t
 chat.start(text, kind, *, labels=()) → int               Start a thread with kind="message", carrying labels such as ["rho"]; returns its id.
 chat.edit(id, text) / chat.delete(id)                    Change or take back your own message or flash; an answered message is frozen.
 chat.fork(message, text, kind) → int                     Start a tangent under that message.
+chat.canvas(thread, source)                              Put a page (a mock's JSX module) beside a thread's chat; None removes it.
 chat.read(id, last=20)   chat.search(query, *, label=None, limit=20)
 chat.join(thread) / chat.leave(thread) / chat.name(thread, name) / chat.move(message, to)
 agents.message(*, agent_id, message) → Awaitable[str]    Write to another agent; it never reaches the user.

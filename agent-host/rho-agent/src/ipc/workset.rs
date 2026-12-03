@@ -92,6 +92,13 @@ pub(crate) enum PyRequest {
         thread: rho_agent_types::MessageId,
         name: String,
     },
+    /// Sets `thread`'s canvas to `source`, drawn by `agent`, or with none
+    /// takes it away (`chat.Canvas`).
+    Canvas {
+        agent: rho_agent_types::AgentId,
+        thread: rho_agent_types::MessageId,
+        source: Option<String>,
+    },
     /// The thread under a message (`Thread`).
     Thread(rho_agent_types::MessageId),
     /// One message: `Messages` with it, or with none.

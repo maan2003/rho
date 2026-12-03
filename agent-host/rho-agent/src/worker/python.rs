@@ -374,6 +374,7 @@ fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(message_agent, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(start_thread, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(edit_message, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(set_canvas, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(delete_message, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(search, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(join, &module)?)?;
@@ -873,6 +874,23 @@ fn edit_message(py: Python<'_>, agent: &str, id: u64, text: String) -> PyResult<
             agent,
             message,
             content,
+        },
+    )? {
+        PyReply::Done => Ok(()),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Sets a thread's canvas to `source`, or with none takes it away.
+#[pyfunction]
+#[pyo3(signature = (agent, thread, source))]
+fn set_canvas(py: Python<'_>, agent: &str, thread: u64, source: Option<String>) -> PyResult<()> {
+    match PyHost::block(
+        py,
+        PyRequest::Canvas {
+            agent: agent_id(agent)?,
+            thread: MessageId(ChatSeq(thread)),
+            source,
         },
     )? {
         PyReply::Done => Ok(()),

@@ -1374,6 +1374,7 @@ fn folded(host: Host, chat: &mut HostChat, records: &[ChatRecord]) -> Option<Wri
                 labels.insert(to.clone());
             }
             ChatEvent::Named { thread, .. }
+            | ChatEvent::Canvas { thread, .. }
             | ChatEvent::Left { thread, .. }
             | ChatEvent::Tagged { thread, .. } => {
                 facts.insert(*thread);

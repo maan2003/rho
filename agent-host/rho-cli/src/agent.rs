@@ -1187,7 +1187,8 @@ impl ChatState {
             | ChatEvent::Retired { .. }
             | ChatEvent::Label { .. }
             | ChatEvent::LabelRenamed { .. }
-            | ChatEvent::Tagged { .. } => {}
+            | ChatEvent::Tagged { .. }
+            | ChatEvent::Canvas { .. } => {}
         }
     }
 

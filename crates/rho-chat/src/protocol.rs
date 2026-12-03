@@ -47,6 +47,9 @@ rho_rpc::calls! {
         Name(Name) -> ();
         /// What a `chat.Mock` island sent back to the agent that wrote it.
         MockEvent(MockEvent) -> ();
+        /// A thread's canvas as the host holds it now, if it has one
+        /// (`chat.Canvas`).
+        Canvas(CanvasOf) -> Option<CanvasSource>;
         /// The labels a thread carries, whole.
         TagThread(TagThread) -> ();
         RenameLabel(RenameLabel) -> ();
@@ -55,6 +58,22 @@ rho_rpc::calls! {
         /// workspace or a swarm. Refused when the name is taken.
         CreateLabel(CreateLabel) -> ();
     }
+}
+
+/// The thread whose canvas is asked for.
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct CanvasOf {
+    pub thread: MessageId,
+}
+
+/// A thread's canvas: the agent that drew it, the seq of the
+/// [`rho_agent_types::ChatEvent::Canvas`] that set it, and its source, a
+/// JSX module as a mock's is.
+#[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]
+pub struct CanvasSource {
+    pub agent: rho_agent_types::AgentId,
+    pub version: rho_agent_types::ChatSeq,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode, Pack, Unpack)]

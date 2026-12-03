@@ -43,7 +43,7 @@ pub mod voices;
 pub mod work;
 
 #[cfg(feature = "client")]
-pub use fold::{HostChat, Thread, Told};
+pub use fold::{HostChat, Thread, ThreadCanvas, Told};
 
 /// An agent as an address, `agent:<encoded id>`: what a thread's
 /// participants are named by, and what the agents system opens. The id

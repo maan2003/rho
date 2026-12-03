@@ -103,6 +103,16 @@ pub(crate) struct Facts {
     pub labels: Vec<LabelName>,
     /// What each agent last said about it: joined or left.
     pub members: Vec<(AgentId, bool)>,
+    #[senax(default)]
+    pub canvas: Option<ThreadCanvas>,
+}
+
+/// A thread's canvas as the log last set it (`chat.Canvas`): the agent
+/// that drew it, and the record that set this version of its source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct ThreadCanvas {
+    pub agent: AgentId,
+    pub version: ChatSeq,
 }
 
 /// The threads an agent joined, for the client's copy.
@@ -167,6 +177,8 @@ pub struct HostChat {
     /// The labels each thread carries, as the host last tagged it; none
     /// for one that carries none.
     tags: HashMap<MessageId, Vec<LabelName>>,
+    /// Each thread's canvas, for one that has one.
+    canvases: HashMap<MessageId, ThreadCanvas>,
     work: BTreeMap<MessageId, ThreadWork>,
     /// What each agent last said about each thread: joined or left.
     members: BTreeMap<(MessageId, AgentId), bool>,
@@ -438,6 +450,25 @@ impl HostChat {
                 self.let_go(*message);
                 told
             }
+            ChatEvent::Canvas { thread, agent } => {
+                if !self.messages.contains_key(thread) {
+                    return Told::Nothing;
+                }
+                match agent {
+                    Some(agent) => {
+                        let canvas = ThreadCanvas {
+                            agent: *agent,
+                            version: record.seq,
+                        };
+                        self.canvases.insert(*thread, canvas);
+                    }
+                    None => {
+                        self.canvases.remove(thread);
+                    }
+                }
+                self.touch(*thread, record.seq);
+                Told::Thread(*thread)
+            }
             ChatEvent::Named { thread, name } => {
                 if !self.messages.contains_key(thread) {
                     return Told::Nothing;
@@ -695,9 +726,13 @@ impl HostChat {
                 name,
                 labels,
                 members,
+                canvas,
             } = facts;
             if let Some(name) = name {
                 chat.names.insert(id, name);
+            }
+            if let Some(canvas) = canvas {
+                chat.canvases.insert(id, canvas);
             }
             if !labels.is_empty() {
                 chat.tags.insert(id, labels);
@@ -737,7 +772,13 @@ impl HostChat {
                 .range((id, AgentId::MIN)..=(id, AgentId::MAX))
                 .map(|(&(_, agent), &joined)| (agent, joined))
                 .collect(),
+            canvas: self.canvases.get(&id).copied(),
         }
+    }
+
+    /// The thread's canvas, if it has one (`chat.Canvas`).
+    pub fn canvas(&self, thread: MessageId) -> Option<ThreadCanvas> {
+        self.canvases.get(&thread).copied()
     }
 
     /// The threads `agent` joined, if it joined any.
@@ -1625,6 +1666,56 @@ mod tests {
                 labels: labels.iter().map(|name| label(name)).collect(),
             },
         )
+    }
+
+    /// A canvas names the record that set its source, a later one moves
+    /// the version on, none takes it away, and the client's copy keeps
+    /// it as the log left it.
+    #[test]
+    fn a_canvas_is_the_latest_record_that_set_it() {
+        let canvas = |seq, thread, by: Option<u64>| {
+            record(
+                seq,
+                ChatEvent::Canvas {
+                    thread: id(thread),
+                    agent: by.map(agent),
+                },
+            )
+        };
+        let mut log = HostChat::default();
+        log.tell(&posted(1, None, Address::User, "one"));
+        log.tell(&posted(2, None, Address::User, "two"));
+        log.tell(&canvas(3, 1, Some(7)));
+        log.tell(&canvas(4, 2, Some(8)));
+        log.tell(&canvas(5, 1, Some(9)));
+        assert_eq!(
+            log.canvas(id(1)),
+            Some(ThreadCanvas {
+                agent: agent(9),
+                version: ChatSeq(5),
+            })
+        );
+        assert_eq!(log.touched(id(1)), ChatSeq(5));
+        let copied = |log: &HostChat| {
+            HostChat::from_heads(
+                log.head,
+                [1, 2].map(|n| (id(n), log.message(id(n)).unwrap().clone())),
+                [1, 2].map(|n| (id(n), log.facts(id(n)))),
+                [],
+                [],
+            )
+        };
+        assert_eq!(copied(&log).canvas(id(2)), log.canvas(id(2)));
+        log.tell(&canvas(6, 2, None));
+        assert_eq!(log.canvas(id(2)), None);
+        assert_eq!(copied(&log).canvas(id(2)), None);
+        assert_eq!(
+            log.canvas(id(1)).map(|canvas| canvas.version),
+            Some(ChatSeq(5))
+        );
+        // A canvas on no message the log holds changes nothing.
+        log.tell(&canvas(7, 99, Some(7)));
+        assert_eq!(log.canvas(id(99)), None);
     }
 
     #[test]

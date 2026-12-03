@@ -20,6 +20,7 @@
 //! host's catch-up that arrived meanwhile, and the screens say `reading
 //! the mail…` until they are in.
 
+mod canvas;
 mod drafted;
 mod images;
 mod key;
@@ -272,6 +273,7 @@ impl System for Chat {
             ModelCause::KIND,
             HostRestart::KIND,
             ThreadId::KIND,
+            canvas::CanvasId::KIND,
             UnsentId::KIND,
             Address::NOTE,
             LabelKey::KIND,
@@ -281,6 +283,13 @@ impl System for Chat {
     /// A label and a model's cause have no screen; nor has an unsent
     /// thread once it is gone.
     fn screen(&self, address: &Address) -> Option<Component<ScreenProps>> {
+        if let Some(canvas) = canvas::CanvasId::from_address(address) {
+            let mailbox = self.mailbox.peek();
+            mailbox
+                .chat(canvas.thread.host)?
+                .canvas(canvas.thread.message)?;
+            return Some(canvas::CanvasScreen);
+        }
         match ThreadKey::from_address(address)? {
             ThreadKey::Unsent(id) => self.mailbox.peek().unsent(id)?,
             _ => return Some(thread::Thread),
@@ -297,6 +306,9 @@ impl System for Chat {
     fn title(&self, address: &Address) -> Option<String> {
         if let Some(cause) = ModelCause::from_address(address) {
             return Some(cause.title());
+        }
+        if canvas::CanvasId::from_address(address).is_some() {
+            return Some("canvas".to_owned());
         }
         if let Some(restart) = HostRestart::from_address(address) {
             let mailbox = self.mailbox.read();
@@ -392,7 +404,30 @@ impl System for Chat {
     /// none yet, and a `🔒` one on none ever.
     fn host(&self, address: &Address) -> Option<HostId> {
         let mailbox = self.mailbox.peek();
-        mailbox.host_of(ThreadId::from_address(address)?.host)
+        let thread = match canvas::CanvasId::from_address(address) {
+            Some(canvas) => canvas.thread,
+            None => ThreadId::from_address(address)?,
+        };
+        mailbox.host_of(thread.host)
+    }
+
+    /// A thread with a canvas has it on its strip (`chat.Canvas`).
+    fn attached(&self, place: &Address) -> Vec<Address> {
+        let Some(thread) = ThreadId::from_address(place) else {
+            return Vec::new();
+        };
+        let mailbox = self.mailbox.read();
+        match mailbox
+            .chat(thread.host)
+            .and_then(|chat| chat.canvas(thread.message))
+        {
+            Some(_) => vec![canvas::address_of(thread)],
+            None => Vec::new(),
+        }
+    }
+
+    fn is_pane(&self, address: &Address) -> bool {
+        canvas::CanvasId::from_address(address).is_some()
     }
 
     fn commands(&self, _frame: Frame) -> Vec<Command> {

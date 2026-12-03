@@ -1,0 +1,114 @@
+//! A thread's canvas (`chat.Canvas`): the page the thread's agent drew,
+//! shown as a pane on the thread's strip, a sideways step from its chat.
+//! It runs as a mock does, sandboxed off the window's thread
+//! ([`rho_gui_content::use_island`]), as tall as its content, and scrolls
+//! in its pane. Its source lives on the host, which serves the latest by
+//! thread; the log names each version ([`rho_chat::ThreadCanvas`]).
+
+use dioxus_native::prelude::*;
+use rho_chat::ThreadId;
+use rho_chat::protocol::{CanvasOf, CanvasSource};
+use rho_dealer::{Address, Addressed};
+use rho_gui_content::{AgentMessage, Island, MessageImages, MockBlock, use_island};
+use rho_gui_frame::{Behaviour, ScreenProps, use_screen, use_shown_memo};
+
+use crate::use_mailbox;
+
+/// `canvas:<thread>`: the canvas of a host's thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CanvasId {
+    pub thread: ThreadId,
+}
+
+impl CanvasId {
+    pub const KIND: &str = "canvas";
+}
+
+impl Addressed for CanvasId {
+    const KIND: &'static str = Self::KIND;
+
+    fn rest(&self) -> String {
+        self.thread.key()
+    }
+
+    fn from_rest(rest: &str) -> Option<Self> {
+        ThreadId::parse(rest).map(|thread| Self { thread })
+    }
+}
+
+/// The canvas's pane: its source asked of the host for the version the
+/// log names, then run as a mock as wide as the pane.
+#[allow(non_snake_case)]
+pub fn CanvasScreen(ScreenProps { address }: ScreenProps) -> Element {
+    let id = CanvasId::from_address(&address).expect("the system opens only canvas addresses here");
+    use_screen(Behaviour::new);
+    let mailbox = use_mailbox();
+    // The version the log names now; hidden, it waits.
+    let named = use_shown_memo(move || {
+        let mailbox = mailbox.read();
+        mailbox.chat(id.thread.host)?.canvas(id.thread.message)
+    });
+    let mut source = use_signal(|| None::<Result<CanvasSource, String>>);
+    use_effect(move || {
+        let Some(canvas) = named() else {
+            return;
+        };
+        if matches!(&*source.peek(), Some(Ok(held)) if held.version == canvas.version) {
+            return;
+        }
+        let call = mailbox.peek().call(
+            id.thread.host,
+            CanvasOf {
+                thread: id.thread.message,
+            },
+        );
+        let Some(call) = call else {
+            source.set(Some(Err("its host is away".to_owned())));
+            return;
+        };
+        spawn(async move {
+            source.set(Some(match call.await {
+                Ok(Some(held)) => Ok(held),
+                Ok(None) => Err("the host has no canvas for this thread".to_owned()),
+                Err(error) => Err(format!("{error:#}")),
+            }));
+        });
+    });
+    let held = source.read();
+    match &*held {
+        None => rsx! { div { class: "canvas canvas-note", "canvas: reading…" } },
+        Some(Err(why)) => rsx! { div { class: "canvas canvas-note", "canvas: {why}" } },
+        Some(Ok(held)) => {
+            let block = MockBlock {
+                source: held.source.clone(),
+                images: MessageImages {
+                    attached: Vec::new(),
+                    agent: Some(AgentMessage {
+                        host: id.thread.host,
+                        agent: held.agent,
+                        message: id.thread.message,
+                        version: held.version,
+                    }),
+                },
+            };
+            let version = held.version.0;
+            rsx! {
+                div { class: "canvas",
+                    LiveCanvas { key: "{version}", block }
+                }
+            }
+        }
+    }
+}
+
+/// One version of the canvas, running. Nothing it sends goes anywhere yet.
+#[component]
+fn LiveCanvas(block: MockBlock) -> Element {
+    let island = use_island(move || block.clone(), || None);
+    rsx! { Island { island } }
+}
+
+/// The canvas address of `thread`.
+pub fn address_of(thread: ThreadId) -> Address {
+    CanvasId { thread }.address()
+}

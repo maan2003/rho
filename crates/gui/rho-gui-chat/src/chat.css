@@ -150,3 +150,8 @@
   color: var(--quiet); opacity: 0.72; pointer-events: none; white-space: nowrap;
 }
 .chat-thread.typing .canopy .placeholder { left: 6px; }
+
+/* A thread's canvas (`chat.Canvas`): the agent's page fills its pane and
+   scrolls in it. */
+.canvas { height: 100%; overflow-y: auto; box-sizing: border-box; padding: calc(2 * var(--row)) 24px var(--row); }
+.canvas-note { color: var(--quiet); padding-top: var(--row); }

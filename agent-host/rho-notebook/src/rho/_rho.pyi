@@ -168,6 +168,8 @@ def start_thread(sender: str, text: str, labels: list[str]) -> int:
 def edit_message(agent: str, id: int, text: str) -> None:
     """Change your own message or flash; its voice stays."""
 def delete_message(agent: str, id: int) -> None: ...
+def set_canvas(agent: str, thread: int, source: str | None) -> None:
+    """Set a thread's canvas to `source`, or take it away with None."""
 def search(query: str, label: str | None, limit: int) -> list[Hit]:
     """Messages with every word of `query`, newest first, in threads that
     carry `label` when one is named."""

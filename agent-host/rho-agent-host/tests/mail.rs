@@ -14,8 +14,8 @@ use rho_agents_client::protocol::worksets::{
     AgentLog, CreateWorkset, Eval, EvalResult, LogEvent, RestartWorkset, RewindAgent, StopAgent,
 };
 use rho_chat::protocol::{
-    ClientFrame, CreateLabel, Open, Post, RemoveLabel, RenameLabel, RetryStart, ServerFrame,
-    StartThread, Started, TagThread,
+    CanvasOf, ClientFrame, CreateLabel, Open, Post, RemoveLabel, RenameLabel, RetryStart,
+    ServerFrame, StartThread, Started, TagThread,
 };
 use rho_chat::{HostChat, cards};
 use rho_rpc::protocol::client::{call, connect};
@@ -705,6 +705,49 @@ async fn run_live_ask(paths: &RuntimePaths, root: &Path) -> anyhow::Result<Strin
         };
         assert_eq!(content, [ContentPart::Text { text: text.into() }]);
     }
+    // An agent puts a canvas beside the thread: the log says who drew
+    // it, the host serves its latest source by thread, a source it
+    // already holds logs nothing, and None takes it away.
+    let canvas = |workset, agent: AgentId, source: &str| {
+        eval(
+            workset,
+            format!(
+                "from rho.tools import Chat\nChat({:?}).canvas({}, {source})",
+                agent.encoded(),
+                thread.0.0
+            ),
+        )
+    };
+    for source in ["export default <p>one</p>;", "export default <p>two</p>;"] {
+        canvas(aw, a, &format!("{source:?}")).await?;
+        let row = wait_for_mail(&mut stream, |row| {
+            matches!(row.event, ChatEvent::Canvas { thread: on, agent: Some(by) } if on == thread && by == a)
+        })
+        .await?;
+        let held = call(paths, CanvasOf { thread })
+            .await?
+            .context("no canvas")?;
+        assert_eq!(
+            (held.agent, held.version, held.source.as_str()),
+            (a, row.seq, source)
+        );
+    }
+    canvas(aw, a, &format!("{:?}", "export default <p>two</p>;")).await?;
+    canvas(aw, a, "None").await?;
+    let gone = wait_for_mail(
+        &mut stream,
+        |row| matches!(row.event, ChatEvent::Canvas { thread: on, .. } if on == thread),
+    )
+    .await?;
+    assert_eq!(
+        gone.event,
+        ChatEvent::Canvas {
+            thread,
+            agent: None
+        },
+        "the same source again logs nothing"
+    );
+    assert_eq!(call(paths, CanvasOf { thread }).await?, None);
     let not_its_own = edit(aw, a, id.0.0, "Use clock A.").await.unwrap_err();
     assert!(
         not_its_own.to_string().contains("own words"),

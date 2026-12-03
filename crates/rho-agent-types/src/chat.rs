@@ -198,6 +198,13 @@ pub enum ChatEvent {
         thread: MessageId,
         labels: Vec<crate::LabelName>,
     },
+    /// The thread's canvas from now on, drawn by `agent`, or, with none,
+    /// its canvas is gone (`chat.Canvas`). The host keeps only the latest
+    /// source and serves it by thread; this event's seq names that version.
+    Canvas {
+        thread: MessageId,
+        agent: Option<AgentId>,
+    },
 }
 
 /// What a thread's agents are doing beside its messages, for as long as it
