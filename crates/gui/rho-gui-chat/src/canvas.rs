@@ -91,10 +91,14 @@ pub fn CanvasScreen(ScreenProps { address }: ScreenProps) -> Element {
                     }),
                 },
             };
+            // Keyed in a list, as a key works only there: a new version
+            // ends the one that ran and starts its source afresh.
             let version = held.version.0;
             rsx! {
                 div { class: "canvas",
-                    LiveCanvas { key: "{version}", block }
+                    for version in [version] {
+                        LiveCanvas { key: "{version}", block: block.clone() }
+                    }
                 }
             }
         }
