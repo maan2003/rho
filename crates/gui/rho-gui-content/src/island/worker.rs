@@ -58,7 +58,8 @@ pub struct IslandFrame {
     /// The island painted at the size it was last given, in device px:
     /// shared, so the window draws it on every paint without copying it.
     pub scene: Arc<Scene>,
-    /// The island's content height in CSS px: how tall its element is.
+    /// The island's content height in CSS px: how tall its element is,
+    /// unless it fills a box ([`IslandControl::resize`]).
     pub height: f32,
     pub targets: Vec<IslandTarget>,
     /// The control that holds the island's focus, by what activating it
@@ -180,9 +181,10 @@ impl Updates {
 }
 
 enum Request {
-    /// The element's width and scale changed.
+    /// The element's size and scale changed.
     Resize {
         width: u32,
+        fills: Option<u32>,
         scale: f32,
     },
     Event(UiEvent),
@@ -209,9 +211,17 @@ pub struct IslandControl {
 }
 
 impl IslandControl {
-    /// The island's element is now `width` device px wide at `scale`.
-    pub fn resize(&self, width: u32, scale: f32) {
-        let _ = self.requests.send(Request::Resize { width, scale });
+    /// The island's element is now `width` device px wide at `scale`. An
+    /// island that `fills` a box that many device px high is laid out in
+    /// it, as a window is (`vh` is its height), scrolls itself with the
+    /// wheel, and is painted that high; otherwise it is as tall as its
+    /// content.
+    pub fn resize(&self, width: u32, fills: Option<u32>, scale: f32) {
+        let _ = self.requests.send(Request::Resize {
+            width,
+            fills,
+            scale,
+        });
     }
 
     /// An input event on the island's element, in its coordinates.
@@ -237,6 +247,27 @@ impl IslandControl {
     pub fn press(&self) {
         let _ = self.requests.send(Request::Press);
     }
+}
+
+/// `event` with its page coordinates on the scrolled page. The window
+/// places it on the island's box, which a filling island scrolls inside
+/// ([`IslandControl::resize`]), so its client point is on the box and only
+/// the worker knows how far the page under it has scrolled.
+fn on_page(mut event: UiEvent, scroll: blitz_dom::Point<f64>) -> UiEvent {
+    let coords = match &mut event {
+        UiEvent::PointerMove(event)
+        | UiEvent::PointerUp(event)
+        | UiEvent::PointerDown(event)
+        | UiEvent::PointerCancel(event)
+        | UiEvent::PointerLeave(event) => &mut event.coords,
+        UiEvent::DragOver(event) | UiEvent::DragLeave(event) | UiEvent::Drop(event) => {
+            &mut event.coords
+        }
+        _ => return event,
+    };
+    coords.page_x = coords.client_x + scroll.x as f32;
+    coords.page_y = coords.client_y + scroll.y as f32;
+    event
 }
 
 /// Starts `block` on a worker thread. `viewport` is the first size (the
@@ -364,6 +395,8 @@ fn watch(busy: Weak<Busy>, updates: Updates) {
 struct Worker {
     document: ScriptDocument,
     width: u32,
+    /// The height of the box it fills, in device px, if it fills one.
+    fills: Option<u32>,
     scale: f32,
     generation: u64,
     targets: Vec<IslandTarget>,
@@ -442,6 +475,7 @@ fn run(
     let mut worker = Worker {
         document,
         width: viewport.window_size.0,
+        fills: None,
         scale: viewport.hidpi_scale,
         generation: 0,
         targets: Vec::new(),
@@ -499,19 +533,28 @@ fn run(
 impl Worker {
     fn handle(&mut self, request: Request) {
         match request {
-            Request::Resize { width, scale } => {
+            Request::Resize {
+                width,
+                fills,
+                scale,
+            } => {
                 self.width = width;
+                self.fills = fills;
                 self.scale = scale;
                 let mut doc = self.document.inner_mut();
                 let mut viewport = doc.viewport_mut();
                 viewport.window_size.0 = width;
+                if let Some(height) = fills {
+                    viewport.window_size.1 = height;
+                }
                 viewport.hidpi_scale = scale;
             }
             Request::Event(event) => {
                 let pressed = matches!(event, UiEvent::PointerDown(_));
                 self.pressed |= pressed;
                 self.acted |= pressed || matches!(event, UiEvent::KeyDown(_));
-                self.document.handle_ui_event(event);
+                let scroll = self.document.inner().viewport_scroll();
+                self.document.handle_ui_event(on_page(event, scroll));
             }
             Request::Activate { generation, index } => {
                 if generation != self.generation {
@@ -549,7 +592,9 @@ impl Worker {
             let mut doc = self.document.inner_mut();
             doc.resolve(0.0);
             let height = doc.root_element().final_layout().size.height;
-            let device_height = (height * self.scale).ceil() as u32;
+            let device_height = self
+                .fills
+                .unwrap_or_else(|| (height * self.scale).ceil() as u32);
             let mut scene = Scene::new();
             blitz_paint::paint_scene(
                 &mut scene,

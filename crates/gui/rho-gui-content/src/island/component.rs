@@ -31,8 +31,9 @@ struct Shared {
     /// ended its worker.
     control: Option<IslandControl>,
     frame: Option<IslandFrame>,
-    /// The element's width in device px and scale, as last sent.
-    size: (u32, f32),
+    /// The element's width, the height of the box it fills if it fills
+    /// one, and the scale, as last sent to the worker.
+    size: (u32, Option<u32>, f32),
 }
 
 /// One island, as the screen that shows it holds it. Cheap to copy.
@@ -73,7 +74,7 @@ pub fn use_island(block: impl FnOnce() -> MockBlock, said: impl FnOnce() -> Said
         let shared = Rc::new(RefCell::new(Shared {
             control: Some(control),
             frame: None,
-            size: (FIRST_WIDTH, 1.0),
+            size: (FIRST_WIDTH, None, 1.0),
         }));
         let mut height = Signal::new(0.0f32);
         let mut generation = Signal::new(0u64);
@@ -232,6 +233,11 @@ pub struct IslandProps {
     /// The island gave the focus up.
     #[props(default)]
     pub onblur: EventHandler<FocusEvent>,
+    /// The island fills the box it is in, as a page does a window: laid
+    /// out at the box's size, `vh` its height, scrolled by the wheel
+    /// inside it. Otherwise it is as tall as its content.
+    #[props(default)]
+    pub fills: bool,
 }
 
 /// The island in the page; once dropped, its last frame with the reason
@@ -242,6 +248,7 @@ pub fn Island(props: IslandProps) -> Element {
         island,
         onfocus,
         onblur,
+        fills,
     } = props;
     let mut mounted = island.mounted;
     // Blitz takes the widget out of the attribute once, as the element
@@ -249,6 +256,7 @@ pub fn Island(props: IslandProps) -> Element {
     let widget = use_hook(|| {
         CustomWidgetAttr::new(IslandWidget {
             shared: island.shared.read().clone(),
+            fills,
         })
     });
     // Its targets can be picked by keys where the screen has a picker.
@@ -266,12 +274,17 @@ pub fn Island(props: IslandProps) -> Element {
     });
     let stopped = (island.stopped)();
     let tabindex = if stopped.is_none() { "0" } else { "-1" };
-    let height = (island.height)();
+    // A filling island is as tall as its box, otherwise as its content.
+    let object_height = if fills {
+        "100%".to_owned()
+    } else {
+        format!("{}px", (island.height)())
+    };
     let labels = picker.map_or_else(Vec::new, |picker| picker.labels_on(island));
     rsx! {
-        div { class: "rho-island",
+        div { class: "rho-island", style: if fills { "height: 100%;" },
             object {
-                style: "display: block; width: 100%; height: {height}px;",
+                style: "display: block; width: 100%; height: {object_height};",
                 tabindex,
                 "data": widget,
                 onmounted: move |event: MountedEvent| mounted.set(Some(event.data())),
@@ -295,6 +308,7 @@ pub fn Island(props: IslandProps) -> Element {
 
 struct IslandWidget {
     shared: Rc<RefCell<Shared>>,
+    fills: bool,
 }
 
 impl Widget for IslandWidget {
@@ -304,21 +318,25 @@ impl Widget for IslandWidget {
         }
     }
 
+    fn takes_wheel(&self) -> bool {
+        self.fills
+    }
+
     fn paint(
         &mut self,
         _render_ctx: &mut dyn RenderContext,
         _styles: &ComputedStyles,
         _ink: &dyn TextInk,
         width: u32,
-        _height: u32,
+        height: u32,
         scale: f64,
     ) -> Arc<Scene> {
         let mut shared = self.shared.borrow_mut();
-        let size = (width, scale as f32);
+        let size = (width, self.fills.then_some(height), scale as f32);
         if shared.size != size {
             shared.size = size;
             if let Some(control) = &shared.control {
-                control.resize(width, scale as f32);
+                control.resize(size.0, size.1, size.2);
             }
         }
         shared

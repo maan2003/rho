@@ -55,6 +55,7 @@ pub struct Behaviour {
     pub(crate) keep: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) selecting: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) busy: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) keeps_wheel: bool,
     pub(crate) seen: Option<Rc<dyn Fn() -> Option<Seen>>>,
     pub(crate) live: bool,
 }
@@ -115,6 +116,14 @@ impl Behaviour {
         self
     }
 
+    /// The screen scrolls with every wheel itself, sideways too: a
+    /// sideways swipe over it never slides the strip; `alt-h` and `alt-l`
+    /// still do.
+    pub fn keeps_wheel(mut self) -> Self {
+        self.keeps_wheel = true;
+        self
+    }
+
     /// How far the screen showed its card while it was in view: a thread,
     /// the newest message its column showed (`deal.Verdict.done`), kept
     /// while a pane beside it is in view. `None` until it has shown any.
@@ -149,6 +158,7 @@ impl Behaviour {
             busy,
             seen,
             live,
+            keeps_wheel,
         } = self;
         Self {
             keys: keys
@@ -172,6 +182,7 @@ impl Behaviour {
                 Rc::new(move || run(scope, || seen()))
             }),
             live,
+            keeps_wheel,
         }
     }
 }

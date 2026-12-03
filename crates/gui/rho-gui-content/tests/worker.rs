@@ -3,7 +3,8 @@
 use std::time::{Duration, Instant};
 
 use blitz_traits::events::{
-    BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords, UiEvent,
+    BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta, BlitzWheelEvent, MouseEventButton,
+    MouseEventButtons, PointerCoords, UiEvent,
 };
 use blitz_traits::shell::{ColorScheme, Viewport};
 use futures::channel::mpsc::TryRecvError;
@@ -198,9 +199,9 @@ fn a_live_island_draws_frames_and_takes_picked_targets() {
 
     // A wider element lays the island out again at its new width; the
     // width is in device px, so at scale 2 the same 1200 px is 600 CSS px.
-    control.resize(1200, 1.0);
+    control.resize(1200, None, 1.0);
     assert_eq!(next_frame(&mut updates).targets[0].rect.width, 1200.0);
-    control.resize(1200, 2.0);
+    control.resize(1200, None, 2.0);
     assert_eq!(next_frame(&mut updates).targets[0].rect.width, 600.0);
 }
 
@@ -552,4 +553,94 @@ fn tab_cycles_inside_the_island() {
         Some(TargetAction::Click),
         "back to the button"
     );
+}
+
+/// The pointer moves to `(x, y)` in the island, which a wheel there scrolls
+/// under, as the window sends it before any wheel.
+fn hover(x: f32, y: f32) -> UiEvent {
+    UiEvent::PointerMove(BlitzPointerEvent {
+        id: BlitzPointerId::MOUSE,
+        is_primary: true,
+        coords: PointerCoords {
+            page_x: x,
+            page_y: y,
+            screen_x: x,
+            screen_y: y,
+            client_x: x,
+            client_y: y,
+        },
+        button: MouseEventButton::Main,
+        buttons: MouseEventButtons::None,
+        mods: Default::default(),
+        details: Default::default(),
+        element: Default::default(),
+        active_pointers: Default::default(),
+    })
+}
+
+/// A wheel at `(x, y)` in the island, `dx` and `dy` px.
+fn wheel(x: f32, y: f32, dx: f64, dy: f64) -> UiEvent {
+    UiEvent::Wheel(BlitzWheelEvent {
+        delta: BlitzWheelDelta::Pixels(dx, dy),
+        phase: Default::default(),
+        source: Default::default(),
+        coords: PointerCoords {
+            page_x: x,
+            page_y: y,
+            screen_x: x,
+            screen_y: y,
+            client_x: x,
+            client_y: y,
+        },
+        buttons: MouseEventButtons::None,
+        mods: Default::default(),
+        element: Default::default(),
+    })
+}
+
+/// An island that fills a box (a canvas) is laid out in it as a page in a
+/// window: `vh` is the box's height, the frame is that tall, and the wheel
+/// scrolls the page down and a strip of columns sideways, inside it.
+#[test]
+fn an_island_that_fills_a_box_scrolls_itself() {
+    let (control, mut updates) = start(
+        r#"document.body.innerHTML = `
+          <div style="height: 50vh"></div>
+          <button id="half">at half the box</button>
+          <div id="strip" style="height: 100px; overflow-x: auto; overflow-y: hidden;
+              overscroll-behavior-x: contain; column-width: 280px; column-gap: 20px;
+              column-fill: auto; line-height: 20px">
+            ${Array.from({ length: 40 }, (_, i) => `<button style="display: block">c${i}</button>`).join("")}
+          </div>
+          <div style="height: 2000px"></div>`;"#,
+    );
+    next_frame(&mut updates);
+    control.resize(600, Some(400), 1.0);
+    let filled = next_frame(&mut updates);
+    let half = filled.targets[0].rect;
+    // 50vh of a 400 px box, not of the 800 px window it started in.
+    assert_eq!(half.y, 200.0);
+    // The strip's first button, in its first column; its 40 lines of 20 px
+    // run on in 100 px columns past the box's right edge.
+    let first = filled.targets[1].rect;
+    assert!(first.x < 300.0, "{first:?}");
+
+    control.event(hover(300.0, 50.0));
+    next_frame(&mut updates);
+    // A wheel's delta moves the content: negative scrolls down.
+    control.event(wheel(300.0, 50.0, 0.0, -150.0));
+    let down = next_frame(&mut updates);
+    assert_eq!(
+        down.targets[0].rect.y, 50.0,
+        "the page scrolled 150 px down"
+    );
+
+    // Sideways over the strip: its columns move, the page does not.
+    let strip_y = down.targets[1].rect.y + 10.0;
+    control.event(hover(100.0, strip_y));
+    next_frame(&mut updates);
+    control.event(wheel(100.0, strip_y, -300.0, 0.0));
+    let sideways = next_frame(&mut updates);
+    assert_eq!(sideways.targets[0].rect.y, 50.0);
+    assert_eq!(sideways.targets[1].rect.x, first.x - 300.0);
 }

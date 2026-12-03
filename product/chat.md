@@ -105,9 +105,10 @@ Agents can search remote work messages (never `🔒` local private threads). A m
 decided: 2026-12-03 · one agent-drawn page per thread, set with `chat.canvas(thread, source)` (a mock's JSX module) and taken away with `None`; always a pane on the thread's strip, a sideways step from the chat; the host keeps only the latest source and the log names each version
 purpose: let an agent give the user something to read or work with that is too long or too wide for a message, such as a converted paper with its math, beside the thread rather than inside it.
 principle: the user asks an agent to make a PDF readable; the agent sets a canvas of the paper and says so in a message; the user presses `alt-l` and reads the paper, `alt-h` back to ask about it.
-sees: the page filling its pane, in the thread's colours and font, scrolling in place; the strip's edge mark on the thread says a pane is there.
+sees: the page filling its pane as a web page fills a window, in the thread's colours and font: `vh` is the pane's height, so a page can lay itself out to it, such as a long text in a strip of columns as tall as the pane, read sideways; the strip's edge mark on the thread says a pane is there.
 does:
 - slide to it with `alt-l` and back with `alt-h`, as to a thread's terminals and desktops
+- scroll it with the wheel or trackpad, down and sideways: every swipe over the canvas is the page's, so it never slides the strip; only `alt-h`/`alt-l` leave it (2026-12-03, the user: "all scrolling should be internal")
 - run as a mock runs: sandboxed, nothing loaded but its agent's images by path, stopped after two busy seconds
 todo:
 - side by side · 2026-12-03 · the user's own per-thread choice to show the canvas and the chat together, the chat a column on the right, remembered on every device

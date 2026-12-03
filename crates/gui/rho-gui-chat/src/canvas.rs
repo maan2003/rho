@@ -1,9 +1,11 @@
 //! A thread's canvas (`chat.Canvas`): the page the thread's agent drew,
 //! shown as a pane on the thread's strip, a sideways step from its chat.
 //! It runs as a mock does, sandboxed off the window's thread
-//! ([`rho_gui_content::use_island`]), as tall as its content, and scrolls
-//! in its pane. Its source lives on the host, which serves the latest by
-//! thread; the log names each version ([`rho_chat::ThreadCanvas`]).
+//! ([`rho_gui_content::use_island`]), but fills its pane as a page does a
+//! window and scrolls itself, so a page can lay itself out in the pane's
+//! height, such as a strip of columns scrolled sideways. Its source lives
+//! on the host, which serves the latest by thread; the log names each
+//! version ([`rho_chat::ThreadCanvas`]).
 
 use dioxus_native::prelude::*;
 use rho_chat::ThreadId;
@@ -41,7 +43,8 @@ impl Addressed for CanvasId {
 #[allow(non_snake_case)]
 pub fn CanvasScreen(ScreenProps { address }: ScreenProps) -> Element {
     let id = CanvasId::from_address(&address).expect("the system opens only canvas addresses here");
-    use_screen(Behaviour::new);
+    // The page scrolls itself, sideways too.
+    use_screen(|| Behaviour::new().keeps_wheel());
     let mailbox = use_mailbox();
     // The version the log names now; hidden, it waits.
     let named = use_shown_memo(move || {
@@ -105,11 +108,12 @@ pub fn CanvasScreen(ScreenProps { address }: ScreenProps) -> Element {
     }
 }
 
-/// One version of the canvas, running. Nothing it sends goes anywhere yet.
+/// One version of the canvas, running, filling the pane: it scrolls
+/// itself. Nothing it sends goes anywhere yet.
 #[component]
 fn LiveCanvas(block: MockBlock) -> Element {
     let island = use_island(move || block.clone(), || None);
-    rsx! { Island { island } }
+    rsx! { Island { island, fills: true } }
 }
 
 /// The canvas address of `thread`.

@@ -5,7 +5,10 @@ description: Puts a page beside a thread's chat, a canvas, with `chat.canvas(thr
 
 # Canvas
 
-A canvas is one page per thread, beside the chat. The user reaches it with `alt-l` (`alt-h` back), as a terminal or desktop attached to the thread. It fills its pane and scrolls there, unlike a mock, which sits between a message's words.
+A canvas is one page per thread, beside the chat. The user reaches it with `alt-l` (`alt-h` back), as a terminal or desktop attached to the thread. It fills its pane as a web page fills a window, unlike a mock, which sits between a message's words and is as tall as its content:
+
+- `100vh` is the pane's height, and the page scrolls itself, down and sideways; every wheel over it is the page's.
+- The page owns its margins: the pane gives it none at the sides, so pad the page (`padding: 0 24px`).
 
 ```python
 chat.canvas(thread, source)   # set or replace the thread's canvas
@@ -30,3 +33,37 @@ For a paper or report, write Typst and compile it to HTML with the Typst that `r
 - A fill of `currentColor` or `oklch(...)` draws nothing in an SVG here; `rgb(...)` does.
 - Embed the body as a JSON string literal: `const HTML = <json>; export default () => <div dangerouslySetInnerHTML={{ __html: HTML }} />;`
 - Cap wide display equations: `.doc svg { max-width: 100%; height: auto; }` on the block ones.
+- Typst writes `oklab(...)` fills for cetz and fletcher colours and gradients; the SVG reader drops them with an error. Convert them to `#rrggbb` in the HTML before you embed it.
+- Figures drawn in cetz or fletcher go through `html.frame` as the math does, so they come out as SVG in the thread's colours. Guard `set page` with `context if target() != "html"` so the same file also compiles to a PDF.
+
+## A long text: a strip of columns
+
+A long text reads best as a strip of columns as tall as the pane, scrolled sideways. rho's multicol extensions do it: give each run of text a box like this, and keep headings, figures and wide tables between the boxes, full width.
+
+```css
+.strip {
+  max-height: calc(100vh - 2em);
+  overflow-x: auto; overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  column-width: 30em; column-gap: 40px;
+  --rho-column-strip: 0.75;   /* a short run stays one block; a long one becomes columns */
+  --rho-column-snap: 0.25;    /* settle on a column's edge after a swipe */
+  --rho-column-overhang: 1.4; /* an image may hang 1.4 columns wide */
+  --rho-column-pips: 14px 3px 5px 9px;
+}
+```
+
+The page then scrolls down from one strip to the next, and each strip sideways under the pointer.
+
+## A big page: apply it in chunks
+
+Every script job of a page, its layout included, has the 2 s busy limit, and a paper with its figures as SVG runs to megabytes. Split the HTML into chunks of a few hundred kB at top-level blocks and add one per timer, so each job is short and the first screen shows at once:
+
+```jsx
+const CHUNKS = [/* html, html, ... */];
+export default () => {
+  const [n, setN] = useState(1);
+  useEffect(() => { if (n < CHUNKS.length) { const t = setTimeout(() => setN(n + 1), 0); return () => clearTimeout(t); } }, [n]);
+  return <div class="doc">{CHUNKS.slice(0, n).map((html, i) => <div key={i} dangerouslySetInnerHTML={{ __html: html }} />)}</div>;
+};
+```

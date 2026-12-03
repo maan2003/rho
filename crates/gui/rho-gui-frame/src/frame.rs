@@ -535,7 +535,9 @@ impl Frame {
         let guest = self.mode() == Mode::Insert && self.behaviour().live;
         // A strip of columns under the pointer keeps its sideways wheel
         // (`overscroll-behavior-x: contain`).
-        if self.asking.peek().is_some() || guest || native.contained_x() || !self.on_strip() {
+        let kept = self.behaviour().keeps_wheel;
+        if self.asking.peek().is_some() || guest || native.contained_x() || kept || !self.on_strip()
+        {
             return;
         }
         match toward {
