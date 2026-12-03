@@ -408,6 +408,30 @@ fn a_spanner_lifted_to_the_page_top_leaves_a_margin_between_its_neighbours() {
 }
 
 #[test]
+fn a_spanner_with_its_own_formatting_context_goes_across_the_page() {
+    // A grid, a flex box and a flow root are laid out outside the column's
+    // block formatting context; spanning, each is as wide as the two columns
+    // and their gap, as a plain block spanner is.
+    let mut doc = doc_with(
+        "",
+        "<div class=mc style='height: 200px'>\
+         <div class=b></div>\
+         <div id=block class=s></div>\
+         <div id=grid class=s style='display: grid; grid-template-columns: auto 50px'><div></div><div></div></div>\
+         <div id=flex class=s style='display: flex'><div></div></div>\
+         <div id=root class=s style='display: flow-root'></div>\
+         <div class=b></div>\
+         </div>",
+        false,
+    );
+    doc.resolve(0.0);
+    for selector in ["#block", "#grid", "#flex", "#root"] {
+        let (x, _, width, _) = rect(&doc, selector);
+        assert_eq!((x, width), (0.0, 420.0), "{selector}");
+    }
+}
+
+#[test]
 fn balanced_columns_stop_at_the_max_height_and_overflow_past_it() {
     // Four 40px blocks balance into two columns of 80px, under a max height of
     // 100px. Six would balance into columns of 120px: the columns are 100px,

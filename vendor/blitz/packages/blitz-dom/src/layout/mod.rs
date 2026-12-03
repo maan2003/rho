@@ -747,7 +747,14 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
-        let inputs = self.hanging_image_inputs(node_id, inputs);
+        // A spanner that establishes its own block formatting context (a grid,
+        // a flex box, `display: flow-root`) is laid out through here rather
+        // than through `compute_block_child_layout`, and is sized against the
+        // page all the same.
+        let inputs = match self.spanner_inputs(node_id, inputs) {
+            Some(inputs) => inputs,
+            None => self.hanging_image_inputs(node_id, inputs),
+        };
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
         })

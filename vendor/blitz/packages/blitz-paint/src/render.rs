@@ -1935,10 +1935,16 @@ impl ElementCx<'_, '_> {
     #[cfg(feature = "custom-widget")]
     fn draw_custom_widget(&self, scene: &mut impl PaintScene) {
         if let Some(widget_scene) = self.custom_widget_scene {
-            let Point { x, y } = self.frame.content_box().origin();
+            // A widget's content is replaced content, clipped to its content box as an
+            // image's is: one that scrolls inside (such as a document of its own) draws
+            // nothing past its box.
+            let content_box = self.frame.content_box();
+            let Point { x, y } = content_box.origin();
             let transform = self.transform.then_translate(Vec2 { x, y });
 
+            scene.push_clip_layer(Fill::NonZero, self.transform, &content_box);
             widget_scene.replay(scene, transform);
+            scene.pop_layer();
         }
     }
 
