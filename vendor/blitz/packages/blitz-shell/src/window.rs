@@ -904,7 +904,6 @@ impl<Rend: ShellRenderer> View<Rend> {
                 if let PhysicalKey::Code(key_code) = event.physical_key && event.state.is_pressed() {
                         let ctrl = self.keyboard_modifiers.state().control_key();
                         let meta = self.keyboard_modifiers.state().meta_key();
-                        let alt = self.keyboard_modifiers.state().alt_key();
 
                         // Ctrl/Super keyboard shortcuts
                         if ctrl | meta {
@@ -922,25 +921,6 @@ impl<Rend: ShellRenderer> View<Rend> {
                             };
                         }
 
-                        // Alt keyboard shortcuts
-                        if alt {
-                            match key_code {
-                                KeyCode::KeyD => {
-                                    let mut inner = self.doc.inner_mut();
-                                    inner.devtools_mut().toggle_show_layout();
-                                    drop(inner);
-                                    self.request_redraw();
-                                }
-                                KeyCode::KeyH => {
-                                    let mut inner = self.doc.inner_mut();
-                                    inner.devtools_mut().toggle_highlight_hover();
-                                    drop(inner);
-                                    self.request_redraw();
-                                }
-                                KeyCode::KeyT => self.doc.inner_mut().print_taffy_tree(),
-                                _ => {}
-                            };
-                        }
 
                 }
 
