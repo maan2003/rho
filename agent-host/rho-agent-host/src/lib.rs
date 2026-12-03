@@ -636,6 +636,7 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
         Some(fd) => PlatformSecrets::handed(fd)?,
         None => PlatformSecrets::from_fd_store(),
     };
+    rho_rpc::install_crypto_provider()?;
     let runtime = start_runtime_sockets(args.runtime_dir, platform_secrets.clone())?;
 
     // The agent host's own cwd must never matter: agents each carry their own
@@ -691,7 +692,6 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
     let user_environment = rho_fs_view::UserEnvironment::new(user_environment);
     phases.mark("environment");
 
-    rho_rpc::install_crypto_provider()?;
     let db = RhoDb::open(db_path);
     let inference = match args.openai_base_url {
         Some(endpoint) => {

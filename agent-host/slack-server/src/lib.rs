@@ -86,6 +86,47 @@ fn argument_names(query: &str, headers: &HeaderMap, body: &[u8]) -> Result<Vec<S
     Ok(names)
 }
 
+/// TLS 1.3 client config for Slack (`slack.com`, `api.slack.com`,
+/// `files.slack.com`, Socket Mode `wss://`), which does not yet support
+/// `X25519MLKEM768` or P-384. Prefers `X25519MLKEM768` first so it upgrades
+/// automatically once Slack enables ML-KEM, without weakening the process-wide
+/// PQ-only default provider.
+pub(crate) fn slack_tls_config(alpn: &[&[u8]]) -> rustls::ClientConfig {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+    ];
+    provider.cipher_suites = vec![
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    ];
+    let provider = Arc::new(provider);
+    let verifier = Arc::new(
+        rustls_platform_verifier::Verifier::new(provider.clone())
+            .expect("platform TLS verifier initializes"),
+    );
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3 supported")
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    tls.alpn_protocols = alpn.iter().map(|proto| proto.to_vec()).collect();
+    tls
+}
+
+pub(crate) fn slack_http_client() -> Client {
+    Client::builder()
+        .tls_backend_preconfigured(slack_tls_config(&[b"http/1.1"]))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("static Slack HTTP client configuration is valid")
+}
+
 pub fn router(
     token_provider: TokenProvider,
     app_token: TokenProvider,
@@ -93,12 +134,8 @@ pub fn router(
     slack_files_url: Url,
     events: Arc<Events>,
 ) -> Router {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let state = Arc::new(AppState {
-        client: Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("static Slack HTTP client configuration is valid"),
+        client: slack_http_client(),
         token_provider,
         app_token,
         slack_api_url,

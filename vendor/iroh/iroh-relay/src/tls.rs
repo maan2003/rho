@@ -204,10 +204,8 @@ impl CaTlsConfig {
     pub fn client_config(&self, crypto_provider: Arc<CryptoProvider>) -> io::Result<ClientConfig> {
         let verifier = self.server_cert_verifier(crypto_provider.clone())?;
         let config = ClientConfig::builder_with_provider(crypto_provider)
-            .with_safe_default_protocol_versions()
-            .expect(
-                "configured crypto provider is missing support for required TLS protocol versions",
-            )
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("configured crypto provider is missing support for TLS 1.3")
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
@@ -230,12 +228,26 @@ pub fn default_provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// Returns the default crypto provider, if enabled via a feature flag.
+/// Returns the default crypto provider for outbound relay/pkarr HTTPS.
 ///
-/// Prefers `ring` over `aws-lc-rs` if both are enabled.
+/// Enforces TLS 1.3 cipher suites with `X25519MLKEM768` preferred and `SECP384R1`
+/// (P-384) as the floor (zero 256-bit ECC), so unmodified n0 relays and
+/// `dns.iroh.link` remain reachable today and automatically upgrade once they
+/// enable ML-KEM. All inner peer-to-peer QUIC traffic enforces `X25519MLKEM768`
+/// + `ML-DSA-65` only.
 #[cfg(all(feature = "tls-aws-lc-rs", not(feature = "tls-ring")))]
 pub fn default_provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+    ];
+    provider.cipher_suites = vec![
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    ];
+    Arc::new(provider)
 }
 
 /// Creates a client config that trusts any servers without verifying their TLS certificate.

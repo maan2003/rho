@@ -61,17 +61,15 @@ pub struct Minimal;
 #[cfg(with_crypto_provider)]
 impl Preset for Minimal {
     fn apply(self, mut builder: Builder) -> Builder {
-        use std::sync::Arc;
-
         #[cfg(feature = "tls-ring")]
         {
+            use std::sync::Arc;
             builder = builder.crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
         }
 
         #[cfg(all(feature = "tls-aws-lc-rs", not(feature = "tls-ring")))]
         {
-            builder =
-                builder.crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+            builder = builder.crypto_provider(iroh_relay::tls::default_provider());
         }
 
         builder
