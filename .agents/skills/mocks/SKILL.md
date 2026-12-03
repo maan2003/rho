@@ -35,7 +35,8 @@ export default function Pick() {
 - Style with `<style>{`...`}</style>` inside the JSX, or a `style` string or object. `class` and `className` both work.
 - A block that does not parse as TSX runs nothing and shows the line at fault under it, as `mock stopped: line 3: …`.
 - An `<img src>` path draws a file as you see it on your host: absolute (`/tmp/plot.png`, `/src/rho/out/plot.png`) or relative to your working directory (`out/plot.png`). It must be a PNG, JPEG, WebP, GIF or SVG of at most 10 MiB. A relative path that climbs above your working directory with `../` does not resolve; write that one absolute. The window reads each path once per version of the message, so after you change the file, edit the message or use a new path.
-- Nothing else loads: no network URLs, stylesheets or fonts, no `fetch()`, no clipboard, no file picker, no links that open.
+- An `@font-face` loads a TTF or OTF font the same way, by its path on your host, and the mock sets text in it: `@font-face { font-family: Literata; src: url(/tmp/fonts/Literata.ttf); }`, then `font-family: Literata, 'Rho Font'`. Name the family in the rule; the font is that mock's alone. WOFF and WOFF2 do not load.
+- Nothing else loads: no network URLs or stylesheets, no `fetch()`, no clipboard, no file picker, no links that open.
 - A script that keeps the page busy for more than 2 s is stopped, and its last drawing stays with `mock stopped: busy for more than 2 s`. Keep work small; use timers for anything periodic.
 - The mock runs only while the user has the thread in view. When they leave the thread it stops; when they come back it starts again from its source, so keep any state you need in what you send back, not in the page.
 

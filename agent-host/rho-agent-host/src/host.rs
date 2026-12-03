@@ -465,9 +465,9 @@ where
                 // through the host that its agent could not.
                 anyhow::ensure!(
                     may_grant(iroh_auth, caller, origin).await,
-                    "a window reads an agent's images; this connection is no window's"
+                    "a window reads an agent's images and fonts; this connection is no window's"
                 );
-                services.view_of(agent).await?.read_image(&path).await
+                services.view_of(agent).await?.read_shown(&path).await
             })
             .await
         }

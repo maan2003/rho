@@ -1,7 +1,9 @@
-//! The images an agent's words show by a path rather than attach
-//! ([`rho_agent_hosts::protocol::ReadAgentImage`]): read where the agent
-//! sees the path, and drawn again as a PNG, so a window gets pixels and
-//! nothing else of the file.
+//! The files an agent's words show by a path rather than attach
+//! ([`rho_agent_hosts::protocol::ReadAgentImage`]): an image, or a font a
+//! mock's `@font-face` loads, read where the agent sees the path. An image
+//! is drawn again as a PNG, so a window gets pixels and nothing else of
+//! the file; a font goes as it is once it reads as one, as a font a web
+//! page loads does.
 
 use std::path::PathBuf;
 
@@ -37,18 +39,28 @@ impl View {
         .into_std_path_buf())
     }
 
-    /// The image at `path` as the agent sees it, as a fresh PNG.
-    pub(crate) async fn read_image(&self, path: &str) -> anyhow::Result<Vec<u8>> {
+    /// The file at `path` as the agent sees it, as a window shows it: a
+    /// TTF or OTF font as it is, an image as a fresh PNG.
+    pub(crate) async fn read_shown(&self, path: &str) -> anyhow::Result<Vec<u8>> {
         let file = self.host_path(path)?;
         let bytes = tokio::task::spawn_blocking(move || rho_image::read_bounded(&file))
             .await
-            .context("the image read panicked")??;
+            .context("the file read panicked")??;
+        if is_font(&bytes) {
+            return Ok(bytes);
+        }
         anyhow::ensure!(
             rho_image::media_type(&bytes).is_some(),
-            "{path} is not a PNG, JPEG, WebP, GIF or SVG image"
+            "{path} is not a PNG, JPEG, WebP, GIF or SVG image, nor a TTF or OTF font"
         );
         Ok(rho_image::prepare(bytes).await?.content.data)
     }
+}
+
+/// Whether `bytes` read as a TTF or OTF font, or a collection of them:
+/// an `sfnt` whose every face's table directory holds.
+fn is_font(bytes: &[u8]) -> bool {
+    read_fonts::FileRef::new(bytes).is_ok_and(|file| file.fonts().all(|font| font.is_ok()))
 }
 
 /// `path`, absolute, with `.` and `..` taken out as a shell's `cd -L`
@@ -153,7 +165,7 @@ mod tests {
         write_image(src.join("rho/out/a.jpg").as_std_path(), ImageFormat::Jpeg);
         let view = view("/src/rho", Some(src.as_str()));
         for path in ["out/a.jpg", "/src/rho/out/a.jpg"] {
-            let png = view.read_image(path).await.unwrap();
+            let png = view.read_shown(path).await.unwrap();
             assert_eq!(
                 image::guess_format(&png).unwrap(),
                 ImageFormat::Png,
@@ -166,7 +178,7 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         let shot = elsewhere.path().join("shot.png");
         write_image(&shot, ImageFormat::Png);
-        let png = view.read_image(shot.to_str().unwrap()).await.unwrap();
+        let png = view.read_shown(shot.to_str().unwrap()).await.unwrap();
         assert_eq!(image::guess_format(&png).unwrap(), ImageFormat::Png);
     }
 
@@ -177,10 +189,26 @@ mod tests {
         std::fs::write(src.join("notes.png"), "not an image").unwrap();
         std::fs::create_dir(src.join("dir.png")).unwrap();
         let view = view("/src", Some(src.as_str()));
-        let error = view.read_image("notes.png").await.unwrap_err().to_string();
+        let error = view.read_shown("notes.png").await.unwrap_err().to_string();
         assert!(error.contains("is not a PNG"), "{error}");
-        let error = format!("{:#}", view.read_image("dir.png").await.unwrap_err());
+        let error = format!("{:#}", view.read_shown("dir.png").await.unwrap_err());
         assert!(error.contains("not a regular file"), "{error}");
-        assert!(view.read_image("missing.png").await.is_err());
+        assert!(view.read_shown("missing.png").await.is_err());
+    }
+
+    /// A font comes back as it is, for the window to load; bytes that only
+    /// begin as a font's do are refused.
+    #[tokio::test]
+    async fn a_font_comes_back_as_it_is() {
+        const FONT: &[u8] =
+            include_bytes!("../../../crates/gui/rho-gui-raw/assets/fonts/lilex/Lilex-Regular.ttf");
+        let workset = tempfile::tempdir().unwrap();
+        let src = Utf8PathBuf::from_path_buf(workset.path().to_owned()).unwrap();
+        std::fs::write(src.join("face.ttf"), FONT).unwrap();
+        std::fs::write(src.join("fake.otf"), b"OTTO\0\x09\0\x80").unwrap();
+        let view = view("/src", Some(src.as_str()));
+        assert_eq!(view.read_shown("face.ttf").await.unwrap(), FONT);
+        let error = view.read_shown("fake.otf").await.unwrap_err().to_string();
+        assert!(error.contains("nor a TTF or OTF font"), "{error}");
     }
 }

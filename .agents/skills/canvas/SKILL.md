@@ -15,7 +15,7 @@ chat.canvas(thread, source)   # set or replace the thread's canvas
 chat.canvas(thread, None)     # take it away
 ```
 
-- `source` is a JSX/TSX module, exactly as in a mock (load the `mocks` skill for what is in scope, styling, images by host path, and the 2 s busy limit). Export the page as `export default`.
+- `source` is a JSX/TSX module, exactly as in a mock (load the `mocks` skill for what is in scope, styling, images and fonts by host path, and the 2 s busy limit). Export the page as `export default`.
 - One canvas per thread. Calling `chat.canvas` again replaces it; the same source again changes nothing. The host keeps only the latest source.
 - Nothing a canvas script sends with `rho.send` reaches you yet: use a mock in a message for choices.
 - Say in a message that the canvas is there; setting it makes no card.

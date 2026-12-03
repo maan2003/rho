@@ -25,6 +25,7 @@ libc.workspace = true
 notion-server.workspace = true
 octo-server.workspace = true
 prefix-id.workspace = true
+read-fonts.workspace = true
 redb.workspace = true
 reqwest.workspace = true
 rho-agent.workspace = true

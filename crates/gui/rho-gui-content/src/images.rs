@@ -1,10 +1,12 @@
-//! The images a message shows, drawn where its words show them.
+//! The images a message shows, drawn where its words show them, and the
+//! fonts its mocks load the same way.
 //!
 //! The window fetches nothing from the network or the device's files. A
 //! message's image draws from the bytes its host attached
 //! (`ContentPart::Image`, prepared by the host), or, in an agent's message
 //! on a host, from a file that agent names, which that host reads as the
-//! agent sees it and draws again as a PNG ([`ReadImage`]). [`Images`]
+//! agent sees it and draws again as a PNG, or hands over as it is when it
+//! is a font ([`ReadImage`]). [`Images`]
 //! serves both to the window's documents at `rho-image:` URLs, and an
 //! island's through [`MessageImages`]. It keeps what it served in memory,
 //! the least recently used going first past [`HELD`] bytes, so a thread

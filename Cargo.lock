@@ -9205,6 +9205,7 @@ dependencies = [
  "notion-server",
  "octo-server",
  "prefix-id",
+ "read-fonts",
  "redb",
  "reqwest 0.13.5",
  "rho-agent",

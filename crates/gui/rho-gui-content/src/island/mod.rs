@@ -8,18 +8,19 @@
 //!
 //! # Sandbox
 //!
-//! - **No network, no files but its images.** The document's base URL is
-//!   [`ISLAND_BASE_URL`], and it has no navigation provider: link clicks load
-//!   nothing. Its net provider serves only images its message shows
-//!   ([`IslandNet`]): an `<img src>` path names a file as the agent that wrote
-//!   the mock sees it, relative to its working directory or absolute, which the
-//!   host reads and draws again as a PNG ([`crate::images`]). Nothing else
-//!   loads: no stylesheet, font or network URL, and in a message no agent on a
-//!   host wrote, no file. Its [`IslandFetcher`] refuses every URL but the
-//!   scripts it runs: Preact 10.29.4 and its hooks (UMD builds defining the
-//!   globals `preact` and `preactHooks`), which this crate ships, and the
-//!   mock's own. `fetch()` and `import` of anything else reject with a
-//!   `TypeError`.
+//! - **No network, no files but its images and fonts.** The document's base URL
+//!   is [`ISLAND_BASE_URL`], and it has no navigation provider: link clicks
+//!   load nothing. Its net provider serves only the files its agent names
+//!   ([`IslandNet`]): an `<img src>` or `@font-face` `src` path names a file as
+//!   the agent that wrote the mock sees it, relative to its working directory
+//!   or absolute, which the host reads and hands over as a fresh PNG or, for a
+//!   TTF or OTF font, as it is ([`crate::images`]). A font is the island's own:
+//!   its document's fonts are a copy of the window's. Nothing else loads: no
+//!   stylesheet or network URL, and in a message no agent on a host wrote, no
+//!   file. Its [`IslandFetcher`] refuses every URL but the scripts it runs:
+//!   Preact 10.29.4 and its hooks (UMD builds defining the globals `preact` and
+//!   `preactHooks`), which this crate ships, and the mock's own. `fetch()` and
+//!   `import` of anything else reject with a `TypeError`.
 //! - **CPU.** What bounds the time is the worker: when one job (running
 //!   scripts, an event, a timer) takes longer than [`ISLAND_TIME_LIMIT`], the
 //!   whole island is stopped, timers and all (`chat.Mock`: `mock stopped: busy
@@ -185,9 +186,10 @@ pub const ISLAND_BASE_URL: &str = "rho-island:///__rel__/";
 /// Where a relative path resolves, under [`ISLAND_BASE_URL`].
 const RELATIVE: &str = "/__rel__/";
 
-/// What an island's document loads besides its scripts: the images its
-/// message shows, by the path its `<img src>` names, from [`Images`].
-/// Every other request fails. Each image that arrives calls `loaded`.
+/// What an island's document loads besides its scripts: the images and
+/// fonts its agent names by path, in an `<img src>` or an `@font-face`
+/// `src`, from [`Images`]. Every other request fails. Each file that
+/// arrives calls `loaded`.
 struct IslandNet {
     images: Images,
     shows: MessageImages,
@@ -203,7 +205,10 @@ impl NetProvider for IslandNet {
         });
         match island_path(&request.url) {
             Some(path) => self.shows.fetch(&self.images, &path, url, handler),
-            None => handler.error(url, "a mock loads only images, by their path".into()),
+            None => handler.error(
+                url,
+                "a mock loads only images and fonts, by their path".into(),
+            ),
         }
     }
 }

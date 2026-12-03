@@ -119,6 +119,7 @@ prefix-id = { path = "crates/prefix-id", default-features = false }
 pyo3 = "0.29"
 pythonize = "0.29"
 rand = "0.10"
+read-fonts = "0.46"
 redb = "4.3.0"
 redb-derive = "0.1.0"
 reqwest = { version = "0.13", default-features = false, features = [

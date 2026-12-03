@@ -17,6 +17,8 @@ use rho_gui_content::{
 };
 
 const RED: [u8; 3] = [230, 20, 20];
+/// A font whose `m` is as narrow as its `i`, as a host serves a font file.
+const NARROW: &[u8] = include_bytes!("../../rho-gui-raw/assets/fonts/lilex/Lilex-Regular.ttf");
 const BLUE: [u8; 3] = [20, 20, 230];
 
 /// A 16 px square of `rgb`, as the host draws an image again: a PNG.
@@ -38,6 +40,7 @@ impl ReadImage for Host {
         let answer = match image.path.as_str() {
             "/tmp/shot.png" | "out/chart.png" => Ok(png(RED)),
             "rel/other.png" => Ok(png(BLUE)),
+            "/tmp/fonts/narrow.ttf" => Ok(NARROW.to_vec()),
             path => Err(format!("{path} not found")),
         };
         self.0.lock().unwrap().push(image);
@@ -246,4 +249,97 @@ fn a_mock_in_no_agents_message_reads_no_file() {
     assert!(frames_until(&mut updates, |pixels| count(pixels, RED) == 0));
     std::thread::sleep(Duration::from_millis(200));
     assert!(host.0.lock().unwrap().is_empty());
+}
+
+/// Sets `mmmm` in the family `Narrow`, falling back to `serif`, and beside
+/// it in `serif`; says which is wider once they differ.
+const FACES: &str = r#"
+    export default function Faces() {
+      useEffect(() => {
+        const t = setInterval(() => {
+          const a = document.getElementById("a").getBoundingClientRect().width;
+          const b = document.getElementById("b").getBoundingClientRect().width;
+          if (Math.abs(a - b) > 1) { rho.send(a < b ? "narrower" : "wider"); clearInterval(t); }
+        }, 20);
+      }, []);
+      return (
+        <div>
+          <style>{`FACE`}</style>
+          <span id="a" style="font-family: Narrow, serif">mmmmmmmm</span><br />
+          <span id="b" style="font-family: serif">mmmmmmmm</span>
+        </div>
+      );
+    }
+"#;
+
+/// What the island says within `limit`.
+fn said_within(updates: &mut IslandUpdates, limit: Duration) -> Vec<String> {
+    let deadline = Instant::now() + limit;
+    let mut said = Vec::new();
+    while Instant::now() < deadline {
+        while let Ok(update) = updates.try_recv() {
+            match update {
+                IslandUpdate::Said(payload, _) => said.push(payload.as_str().to_owned()),
+                IslandUpdate::Stopped(reason) => panic!("{reason}"),
+                IslandUpdate::Frame(_) => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    said
+}
+
+/// The window's fonts as the window makes them: each document's copy is
+/// its own.
+fn window_fonts() -> blitz_dom::FontContext {
+    use parley::fontique::{Collection, CollectionOptions, SourceCache};
+    blitz_dom::FontContext {
+        source_cache: SourceCache::new_shared(),
+        collection: Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        }),
+    }
+}
+
+/// A mock's `@font-face` loads a font file by its path on the agent's
+/// host, as an `<img>` loads an image, and sets its text in it. The font
+/// is the mock's own: another mock that names the family without loading
+/// it sets its text in the fallback.
+#[test]
+fn a_mocks_font_face_loads_a_font_from_its_host_for_that_mock_alone() {
+    let host = Host::default();
+    let images = images_on(&host);
+    let shows = MessageImages {
+        attached: Vec::new(),
+        agent: Some(agents_message()),
+    };
+    let fonts = window_fonts();
+    let start_with = |source: &str| {
+        let (control, updates) = spawn_island(
+            MockBlock {
+                source: source.to_owned(),
+                images: shows.clone(),
+            },
+            Viewport::new(400, 200, 1.0, ColorScheme::Light),
+            IslandLook::new(fonts.clone(), "serif", 400, ":root {}"),
+            images.clone(),
+        );
+        std::mem::forget(control);
+        updates
+    };
+    let loads = FACES.replace(
+        "FACE",
+        "@font-face { font-family: Narrow; src: url(/tmp/fonts/narrow.ttf); }",
+    );
+    let said = said_within(&mut start_with(&loads), Duration::from_secs(3));
+    assert_eq!(said, [r#""narrower""#], "the font never set the text");
+    assert_eq!(host.0.lock().unwrap()[0].path, "/tmp/fonts/narrow.ttf");
+
+    let names_only = FACES.replace("FACE", "");
+    let said = said_within(&mut start_with(&names_only), Duration::from_millis(600));
+    assert!(
+        said.is_empty(),
+        "the first mock's font reached it: {said:?}"
+    );
 }
