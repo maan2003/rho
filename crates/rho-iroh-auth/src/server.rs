@@ -11,10 +11,10 @@ use rho_db::RhoDb;
 use crate::shared::{EnrollmentCode, PairingKey, enrollment_code};
 
 const TRUSTED_CLIENTS: TableDefinition<TrustedClientId, TrustedClientValue> =
-    TableDefinition::new("rho_iroh_auth_trusted_clients_v1");
+    TableDefinition::new("rho_iroh_auth_trusted_clients_v2");
 /// What each device trusted for good calls itself ([`IrohAuth::name_client`]).
 const CLIENT_NAMES: TableDefinition<TrustedClientId, &str> =
-    TableDefinition::new("rho_iroh_auth_client_names_v1");
+    TableDefinition::new("rho_iroh_auth_client_names_v2");
 const MEMORY_TRUST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_MEMORY_TRUSTED_CLIENTS: usize = 4096;
 const MAX_RECENT_ENROLLMENT_CODES: usize = 4096;
@@ -29,7 +29,7 @@ struct TrustedClientValue {
     trusted_at_unix_secs: u64,
 }
 
-/// A client the host trusts for good: a device's key.
+/// A client the host trusts for good: a device's ML-DSA-65 endpoint identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustedClient {
     pub endpoint_id: EndpointId,
@@ -54,8 +54,8 @@ pub enum ServerAuthDecision {
     Unavailable,
 }
 
-/// Proof that this authenticator admitted an endpoint identity immediately
-/// after its authenticated QUIC handshake.
+/// Proof that this authenticator admitted an endpoint immediately after its
+/// authenticated ML-DSA-65 QUIC handshake.
 pub struct PreapprovedEndpoint(EndpointId);
 
 impl PreapprovedEndpoint {
@@ -78,9 +78,9 @@ struct IrohAuthInner {
     memory_trusted: tokio::sync::Mutex<MemoryTrustedClients>,
     pending: tokio::sync::Mutex<PendingEnrollments>,
     pairing: tokio::sync::Mutex<PairingKeys>,
-    /// Each client's connections admitted while they are open, by its key:
-    /// what revoking the key closes. A handle does not keep its connection
-    /// open, and one closed goes at the next admission.
+    /// Each client's connections admitted while they are open, by its ML-DSA-65
+    /// endpoint identity: what revoking the key closes. A handle does not keep
+    /// its connection open, and one closed goes at the next admission.
     admitted: std::sync::Mutex<HashMap<EndpointId, Vec<WeakConnectionHandle>>>,
 }
 
@@ -176,7 +176,7 @@ impl redb::Value for TrustedClientId {
         Self: 'a,
     {
         let bytes: [u8; 32] = data.try_into().expect("trusted client id length");
-        Self(EndpointId::from_bytes(&bytes).expect("trusted client id bytes"))
+        Self(EndpointId::from_bytes(&bytes))
     }
 
     fn as_bytes<'a, 'b: 'a>(value: &'a Self::SelfType<'b>) -> Self::AsBytes<'a>
@@ -510,15 +510,15 @@ impl IrohAuth {
         self.inner.pairing.lock().await.mint()
     }
 
-    /// Trust the exact client key associated with this active code.
+    /// Trust the exact client ML-DSA-65 identity associated with this active code.
     pub async fn approve_code(&self, code: &EnrollmentCode) -> Result<EndpointId, ApproveError> {
         let pending = self.inner.pending.lock().await.take_for_approval(code)?;
         self.inner.trusted.trust(pending.client_endpoint_id).await;
         Ok(pending.client_endpoint_id)
     }
 
-    /// Trust an endpoint directly in agent host memory. Intended for a local
-    /// control client reached through an already-authenticated SSH login.
+    /// Trust a client ML-DSA-65 identity directly in agent host memory. Intended
+    /// for a local control client reached through an already-authenticated SSH login.
     pub async fn trust_in_memory(&self, client_endpoint_id: EndpointId) {
         self.inner
             .memory_trusted
@@ -635,7 +635,10 @@ mod tests {
     async fn approving_code_pins_exact_client_key() {
         let temp = tempfile::tempdir().unwrap();
         let client = endpoint_id(2);
-        let auth = IrohAuth::new(RhoDb::open(temp.path().join("auth.redb")), endpoint_id(1));
+        let auth = IrohAuth::new(
+            RhoDb::open(temp.path().join("auth.redb")),
+            endpoint_id(1),
+        );
         let code = EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap();
 
         assert!(!auth.begin_enrollment(client, code).await.unwrap());
@@ -662,7 +665,10 @@ mod tests {
     #[tokio::test]
     async fn a_revoked_device_is_no_longer_listed_or_trusted() {
         let temp = tempfile::tempdir().unwrap();
-        let auth = IrohAuth::new(RhoDb::open(temp.path().join("auth.redb")), endpoint_id(1));
+        let auth = IrohAuth::new(
+            RhoDb::open(temp.path().join("auth.redb")),
+            endpoint_id(1),
+        );
         let (laptop, phone, session) = (endpoint_id(2), endpoint_id(3), endpoint_id(4));
         for (client, code) in [(laptop, "ABCD-EFGH-JK"), (phone, "ABCD-EFGH-JM")] {
             let code = EnrollmentCode::from_str(code).unwrap();
@@ -703,7 +709,10 @@ mod tests {
     #[tokio::test]
     async fn a_trusted_device_is_listed_by_its_name() {
         let temp = tempfile::tempdir().unwrap();
-        let auth = IrohAuth::new(RhoDb::open(temp.path().join("auth.redb")), endpoint_id(1));
+        let auth = IrohAuth::new(
+            RhoDb::open(temp.path().join("auth.redb")),
+            endpoint_id(1),
+        );
         let (laptop, session) = (endpoint_id(2), endpoint_id(4));
         let code = EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap();
         auth.begin_enrollment(laptop, code).await.unwrap();
@@ -736,7 +745,10 @@ mod tests {
     async fn direct_in_memory_trust_needs_no_pending_enrollment() {
         let temp = tempfile::tempdir().unwrap();
         let client = endpoint_id(4);
-        let auth = IrohAuth::new(RhoDb::open(temp.path().join("auth.redb")), endpoint_id(1));
+        let auth = IrohAuth::new(
+            RhoDb::open(temp.path().join("auth.redb")),
+            endpoint_id(1),
+        );
         auth.trust_in_memory(client).await;
         assert!(
             auth.begin_enrollment(client, EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap())
@@ -752,10 +764,7 @@ mod tests {
         let mut pending =
             PendingEnrollments::new(1, Duration::from_secs(60), Duration::from_secs(60));
         pending
-            .insert(
-                endpoint_id(11),
-                EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap(),
-            )
+            .insert(endpoint_id(11), EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap())
             .unwrap();
         assert!(matches!(
             pending.insert(

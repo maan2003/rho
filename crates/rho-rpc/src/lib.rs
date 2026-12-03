@@ -44,18 +44,19 @@ const PREFACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(feature = "server")]
 const IROH_SERVER_SECRET: redb::TableDefinition<(), &[u8; 32]> =
-    redb::TableDefinition::new("rho_agent_host_iroh_secret_v1");
+    redb::TableDefinition::new("rho_agent_host_pq_secret_v1");
 
 /// Binds the native GUI's process-ephemeral iroh identity with Rho's standard
-/// incoming agent-stream credit and qlog policy.
+/// incoming agent-stream credit, post-quantum ML-DSA-65 + `X25519MLKEM768` TLS,
+/// and qlog policy.
 #[cfg(feature = "native-client")]
 pub async fn bind_ephemeral_iroh_client() -> anyhow::Result<iroh::Endpoint> {
     bind_iroh_client(iroh::SecretKey::generate()).await
 }
 
-/// Binds a client endpoint with a caller-owned, stable identity. On a
-/// machine with a runtime directory it has the IPC transport too, so a host
-/// here is a socket away ([`connect_host`]).
+/// Binds a client endpoint with a caller-owned, stable ML-DSA-65 secret key.
+/// On a machine with a runtime directory it has the IPC transport too, so a
+/// host here is a socket away ([`connect_host`]).
 #[cfg(feature = "native-client")]
 pub async fn bind_iroh_client(secret: iroh::SecretKey) -> anyhow::Result<iroh::Endpoint> {
     install_crypto_provider()?;
@@ -102,15 +103,16 @@ async fn ipc_transport(
         .with_context(|| format!("bind IPC socket in {}", directory.display()))
 }
 
-/// The id of the host whose runtime directory this is, as it wrote it when
-/// it last bound. An error when no host has run there.
+/// The post-quantum ML-DSA-65 identity of the host whose runtime directory this
+/// is, as it wrote it when it last bound. An error when no host has run there.
 #[cfg(feature = "native-client")]
 pub fn local_host(paths: &protocol::RuntimePaths) -> anyhow::Result<iroh::EndpointId> {
     let file = paths.endpoint_file();
     let text = std::fs::read_to_string(&file)
         .with_context(|| format!("no agent host has run in {}", paths.directory().display()))?;
-    iroh::EndpointId::from_z32(text.trim())
-        .with_context(|| format!("{} does not hold an endpoint id", file.display()))
+    let id = text.trim();
+    iroh::EndpointId::from_z32(id)
+        .with_context(|| format!("{} does not hold a valid endpoint id", file.display()))
 }
 
 /// The process the local host `host` runs as now, to learn when it has
@@ -131,13 +133,15 @@ pub async fn watch_local_host(
 
 /// Connects to a host on the application ALPN. Through `local`, the host
 /// must be up on this machine: the connection goes over its IPC socket and
-/// nothing else, so the host trusts it as the user's own. Without it the
-/// host is dialed wherever it is, which is still the IPC socket when the
-/// host is in this machine's default runtime directory.
+/// nothing else, so the host trusts it as the user's own (no Ed25519 relay
+/// routing ID needed). Without `local`, the host is dialed over IPC if
+/// co-located in the default runtime directory, or via n0 relays/DNS using
+/// `routing_id` otherwise.
 #[cfg(feature = "native-client")]
 pub async fn connect_host(
     endpoint: &iroh::Endpoint,
     host: iroh::EndpointId,
+    routing_id: Option<iroh::RelayId>,
     alpn: &[u8],
     local: Option<&protocol::RuntimePaths>,
 ) -> anyhow::Result<iroh::endpoint::Connection> {
@@ -153,13 +157,19 @@ pub async fn connect_host(
                 })?;
             iroh::EndpointAddr::from_parts(host, [addr])
         }
-        None => match protocol::RuntimePaths::from_env() {
-            Ok(paths) => iroh_ipc_transport::LocalDiscovery::new(paths.ipc_dir())
-                .resolve_target(iroh::EndpointAddr::new(host))
-                .await
-                .context("look the agent host up on this machine")?,
-            Err(_) => iroh::EndpointAddr::new(host),
-        },
+        None => {
+            let mut remote = iroh::EndpointAddr::new(host);
+            if let Some(routing_id) = routing_id {
+                remote = remote.with_relay_routing(routing_id);
+            }
+            match protocol::RuntimePaths::from_env() {
+                Ok(paths) => iroh_ipc_transport::LocalDiscovery::new(paths.ipc_dir())
+                    .resolve_target(remote)
+                    .await
+                    .context("look the agent host up on this machine")?,
+                Err(_) => remote,
+            }
+        }
     };
     connect_on_epoch(endpoint, target, alpn).await
 }
@@ -241,12 +251,12 @@ fn other_epochs(alpn: &[u8]) -> Vec<Vec<u8>> {
 /// compressed application stream can be opened.
 pub async fn authenticate_iroh_client(
     connection: &iroh::endpoint::Connection,
-    client_endpoint_id: iroh::EndpointId,
+    client_id: iroh::EndpointId,
     pairing: Option<&rho_iroh_auth::PairingKey>,
 ) -> anyhow::Result<rho_iroh_auth::ClientAuthResult> {
     tokio::time::timeout(
         AUTH_TIMEOUT,
-        rho_iroh_auth::authenticate_client(connection, client_endpoint_id, pairing),
+        rho_iroh_auth::authenticate_client(connection, client_id, pairing),
     )
     .await
     .map_err(|_| anyhow::anyhow!("iroh authentication timed out"))?
@@ -380,8 +390,14 @@ impl AuthenticatedIrohListener {
         })
     }
 
+    /// The host's primary post-quantum ML-DSA-65 endpoint identity.
     pub fn endpoint_id(&self) -> iroh::EndpointId {
         self.endpoint.id()
+    }
+
+    /// The host's Ed25519 relay/pkarr routing locator (for n0 public relays).
+    pub fn routing_id(&self) -> iroh::RelayId {
+        self.endpoint.routing_id()
     }
 
     /// The endpoint itself, for what the host dials out with its identity.
@@ -441,12 +457,36 @@ impl AuthenticatedIrohListener {
     }
 }
 
+/// Returns the default outbound TLS 1.3-only `CryptoProvider` for rho processes:
+/// `X25519MLKEM768` first (post-quantum hybrid), `SECP384R1` (P-384) second,
+/// then `X25519` and `SECP256R1` for compatibility with third-party servers
+/// that do not yet support ML-KEM (e.g. GitHub, Slack). TLS 1.2 is disabled.
+///
+/// Peer-to-peer rho iroh endpoints never use this provider's classical fallback;
+/// they enforce `X25519MLKEM768`-only + `ML-DSA-65`-only inside `iroh`.
 #[cfg(any(feature = "server", feature = "native-client"))]
-fn install_crypto_provider() -> anyhow::Result<()> {
+pub fn preferred_outbound_crypto_provider() -> rustls::crypto::CryptoProvider {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+    ];
+    provider.cipher_suites = vec![
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    ];
+    provider
+}
+
+#[cfg(any(feature = "server", feature = "native-client"))]
+pub fn install_crypto_provider() -> anyhow::Result<()> {
     // Another thread may install it between the check and the install;
     // the one that lands is as good.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let _ = preferred_outbound_crypto_provider().install_default();
     }
     anyhow::ensure!(
         rustls::crypto::CryptoProvider::get_default().is_some(),
@@ -465,8 +505,8 @@ fn env_flag(name: &str) -> bool {
     })
 }
 
-/// The host's iroh identity, made on first use and kept in its database:
-/// what names the host to its clients, whether or not it listens on it.
+/// The host's post-quantum ML-DSA-65 identity, made on first use and kept in
+/// its database: what names the host to its clients and GCCP peers.
 #[cfg(feature = "server")]
 pub async fn server_endpoint_id(db: &rho_db::RhoDb) -> anyhow::Result<[u8; 32]> {
     Ok(*load_or_create_server_secret(db).await?.public().as_bytes())
@@ -517,20 +557,21 @@ async fn authenticate_incoming_iroh(
             if addr.id() == iroh_ipc_transport::IPC_TRANSPORT_ID
     );
     let connection = incoming.await.context("accept iroh connection")?;
+    let remote_id = connection.remote_id();
     // The handshake settles on an ALPN the endpoint serves, so any other
     // than the application's is GCCP's. A client is not a GCCP host: only
     // the approval as one counts here.
     if connection.alpn() != alpn.as_slice() {
-        if auth.is_gccp_host(connection.remote_id()).await {
+        if auth.is_gccp_host(remote_id).await {
             return Ok(Some(Accepted::GccpHost(connection)));
         }
         connection.close(0u32.into(), b"");
         return Ok(None);
     }
     if local {
-        auth.trust_in_memory(connection.remote_id()).await;
+        auth.trust_in_memory(remote_id).await;
     }
-    let preapproved = auth.preapprove_endpoint(connection.remote_id()).await;
+    let preapproved = auth.preapprove_endpoint(remote_id).await;
     let enrollment_permit = if preapproved.is_some() {
         None
     } else {
@@ -1074,6 +1115,7 @@ mod tests {
                     ),
                     (Ok(connection), false) => {
                         assert_eq!(connection.alpn(), b"rho/ui/73");
+                        assert_eq!(connection.remote_id(), host.id());
                         connection.close(0u32.into(), b"");
                     }
                     (dialed, _) => panic!("{speaks}: {:?}", dialed.map(|_| ())),
@@ -1087,6 +1129,27 @@ mod tests {
     }
 
     #[cfg(feature = "server")]
+    #[test]
+    fn outbound_provider_enforces_tls13_only_and_prefers_x25519mlkem768() {
+        let provider = preferred_outbound_crypto_provider();
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+        assert_eq!(provider.kx_groups[1].name(), rustls::NamedGroup::secp384r1);
+        assert!(!provider.cipher_suites.is_empty());
+        assert!(
+            provider
+                .cipher_suites
+                .iter()
+                .all(|suite| suite.version() == &rustls::version::TLS13)
+        );
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+            .with_protocol_versions(rustls::ALL_VERSIONS)
+            .expect("TLS 1.3-only provider builds cleanly with rustls::ALL_VERSIONS");
+    }
+
+    #[cfg(feature = "server")]
     #[tokio::test]
     async fn server_secret_is_persisted_in_database() {
         let temp = tempfile::tempdir().unwrap();
@@ -1094,14 +1157,18 @@ mod tests {
 
         let first = load_or_create_server_secret(&db).await.unwrap();
         let second = load_or_create_server_secret(&db).await.unwrap();
-
         assert_eq!(first.public(), second.public());
+        assert_eq!(
+            first.derive_routing_key().public(),
+            second.derive_routing_key().public()
+        );
     }
 
     /// Each approval is for its own protocol. A GCCP host gets through on
     /// the GCCP ALPN and is a stranger on the application's; a client gets
     /// through on the application ALPN and is a stranger on GCCP's; an
-    /// endpoint nobody approved gets through on neither.
+    /// endpoint nobody approved gets through on neither; and dialing the
+    /// wrong ML-DSA-65 identity is rejected at TLS verification.
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn an_endpoint_gets_through_only_as_what_it_was_approved_for() -> anyhow::Result<()> {
@@ -1132,10 +1199,21 @@ mod tests {
             {
                 let mut write = db.write().await;
                 rho_iroh_auth::gccp_hosts::init(&mut write);
-                rho_iroh_auth::gccp_hosts::approve(&mut write, host.id().as_bytes(), "a".into());
+                rho_iroh_auth::gccp_hosts::approve(
+                    &mut write,
+                    host.id().as_bytes(),
+                    "a".into(),
+                );
                 write.commit();
             }
             auth.trust_in_memory(client.id()).await;
+
+            // Wrong expected ML-DSA-65 identity is rejected at TLS verification.
+            let wrong_addr = iroh::EndpointAddr::from_parts(
+                iroh::SecretKey::generate().public(),
+                address.addrs.clone(),
+            );
+            assert!(client.connect(wrong_addr, b"app").await.is_err());
 
             // On the GCCP ALPN: the host alone.
             for (endpoint, approved) in [(&stranger, false), (&client, false), (&host, true)] {
@@ -1207,7 +1285,8 @@ mod tests {
             for device in [bind().await?, bind().await?] {
                 let key = auth.mint_pairing_key().await;
                 let connection = device.connect(address.clone(), b"app").await?;
-                let said = authenticate_iroh_client(&connection, device.id(), Some(&key)).await?;
+                let said =
+                    authenticate_iroh_client(&connection, device.id(), Some(&key)).await?;
                 assert_eq!(said, rho_iroh_auth::ClientAuthResult::Approved);
                 let held = through.recv().await.expect("admitted");
                 assert_eq!(held.remote_id(), device.id());

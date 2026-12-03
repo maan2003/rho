@@ -1,13 +1,11 @@
-//! TLS configuration for iroh.
+//! Post-quantum TLS 1.3 configuration for iroh.
 //!
-//! Currently there is one mechanism available:
-//! - Raw Public Keys, using the TLS extension described in [RFC 7250]
-//!
-//! [RFC 7250]: https://datatracker.ietf.org/doc/html/rfc7250
+//! Peer-to-peer QUIC/TLS 1.3 handshakes authenticate strictly with RFC 7250
+//! ML-DSA-65 Raw Public Keys and establish keys strictly with
+//! `X25519MLKEM768` (zero classical 256-bit ECC fallback, no 0-RTT).
 
 use std::sync::Arc;
 
-use iroh_base::SecretKey;
 use noq::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use tracing::warn;
 
@@ -15,6 +13,7 @@ use self::resolver::ResolveRawPublicKeyCert;
 
 pub(crate) mod misc;
 pub(crate) mod name;
+pub mod pq;
 mod resolver;
 mod verifier;
 
@@ -23,57 +22,37 @@ pub use iroh_relay::tls::CaRootsConfig;
 pub use iroh_relay::tls::CaTlsConfig;
 #[cfg(with_crypto_provider)]
 pub use iroh_relay::tls::default_provider;
+pub use pq::{SecretKey, endpoint_id_from_spki, pq_only_crypto_provider};
 
-/// Maximum amount of TLS tickets we will cache (by default) for 0-RTT connection
-/// establishment.
-///
-/// 8 tickets per remote endpoint, 32 different endpoints would max out the required storage:
-/// ~200 bytes per session + certificates (which are ~387 bytes)
-/// So 8 * 32 * (200 + 387) = 150.272 bytes, assuming pointers to certificates
-/// are never aliased pointers (they're Arc'ed).
-/// I think 150KB is an acceptable default upper limit for such a cache.
+/// Maximum amount of TLS tickets setting retained for builder compatibility.
 pub(crate) const DEFAULT_MAX_TLS_TICKETS: usize = 8 * 32;
 
-/// Configuration for TLS.
-///
-/// The main point of this struct is to keep state that should be kept the same
-/// over multiple TLS sessions the same.
-/// E.g. the `server_verifier` and `client_verifier` Arc pointers are checked to be
-/// the same between different TLS session calls with 0-RTT data in rustls.
-/// This makes sure that's the case.
+/// Configuration for peer-to-peer QUIC/TLS 1.3.
 #[derive(Debug)]
 pub(crate) struct TlsConfig {
     pub(crate) secret_key: SecretKey,
     cert_resolver: Arc<ResolveRawPublicKeyCert>,
     server_verifier: Arc<verifier::ServerCertificateVerifier>,
     client_verifier: Arc<verifier::ClientCertificateVerifier>,
-    session_store: Arc<dyn rustls::client::ClientSessionStore>,
     crypto_provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
 impl TlsConfig {
-    pub(crate) fn new(
-        secret_key: SecretKey,
-        max_tls_tickets: usize,
-        crypto_provider: Arc<rustls::crypto::CryptoProvider>,
-    ) -> Self {
+    /// Configures peer-to-peer QUIC/TLS 1.3 strictly for ML-DSA-65 raw-public-key
+    /// authentication and `X25519MLKEM768` key exchange.
+    pub(crate) fn new(secret_key: SecretKey) -> Self {
+        let crypto_provider = pq::pq_only_crypto_provider();
+        let cert_resolver = Arc::new(ResolveRawPublicKeyCert::new(&secret_key, &crypto_provider));
         Self {
-            cert_resolver: Arc::new(ResolveRawPublicKeyCert::new(&secret_key)),
+            cert_resolver,
             server_verifier: Arc::new(verifier::ServerCertificateVerifier),
             client_verifier: Arc::new(verifier::ClientCertificateVerifier),
-            session_store: Arc::new(rustls::client::ClientSessionMemoryCache::new(
-                max_tls_tickets,
-            )),
             crypto_provider,
             secret_key,
         }
     }
 
     /// Create a TLS client configuration.
-    ///
-    /// If *keylog* is `true` this will enable logging of the pre-master key to the file in the
-    /// `SSLKEYLOGFILE` environment variable.  This can be used to inspect the traffic for
-    /// debugging purposes.
     pub(crate) fn make_client_config(
         &self,
         keylog: bool,
@@ -84,13 +63,13 @@ impl TlsConfig {
             .with_custom_certificate_verifier(self.server_verifier.clone())
             .with_client_cert_resolver(self.cert_resolver.clone());
 
-        // TODO: enable/disable 0-RTT/storing tickets
-        crypto.resumption = rustls::client::Resumption::store(self.session_store.clone());
-        crypto.enable_early_data = true;
+        // Disable session resumption / 0-RTT so every connection performs a fresh
+        // X25519MLKEM768 + ML-DSA-65 mutual handshake.
+        crypto.resumption = rustls::client::Resumption::disabled();
+        crypto.enable_early_data = false;
 
-        // The synthetic server name is used locally to select the expected endpoint ID
-        // and to partition the session cache. Iroh servers do not use SNI, so do not
-        // disclose the endpoint ID in the ClientHello.
+        // The synthetic server name is used locally to select the expected endpoint ID.
+        // Iroh servers do not use SNI, so do not disclose the endpoint ID in ClientHello.
         crypto.enable_sni = false;
 
         if keylog {
@@ -103,10 +82,6 @@ impl TlsConfig {
     }
 
     /// Create a TLS server configuration.
-    ///
-    /// If *keylog* is `true` this will enable logging of the pre-master key to the file in the
-    /// `SSLKEYLOGFILE` environment variable.  This can be used to inspect the traffic for
-    /// debugging purposes.
     pub(crate) fn make_server_config(
         &self,
         keylog: bool,
@@ -120,9 +95,8 @@ impl TlsConfig {
             crypto.key_log = Arc::new(rustls::KeyLogFile::new());
         }
 
-        // must be u32::MAX or 0 (the default). Any other value panics with QUIC
-        // This is specified in RFC 9001: https://www.rfc-editor.org/rfc/rfc9001#section-4.6.1
-        crypto.max_early_data_size = u32::MAX;
+        // Disable 0-RTT early data.
+        crypto.max_early_data_size = 0;
         let quic = QuicServerConfig::try_from(crypto)?;
         Ok(quic)
     }

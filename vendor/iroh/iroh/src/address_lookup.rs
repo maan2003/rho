@@ -108,7 +108,7 @@ use std::{
     task::{Poll, ready},
 };
 
-use iroh_base::{EndpointAddr, EndpointId};
+use iroh_base::{EndpointAddr, EndpointId, RelayId};
 pub use iroh_dns::{ParseError, endpoint_info::AddrFilter};
 use n0_error::{AnyError, e, stack_error};
 use n0_future::{MergeBounded, Stream, boxed::BoxStream};
@@ -187,6 +187,14 @@ impl<T: AddressLookup> AddressLookup for FilteredAddressLookup<T> {
 
     fn resolve(&self, endpoint_id: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
         self.inner.resolve(endpoint_id)
+    }
+
+    fn resolve_with_relay(
+        &self,
+        endpoint_id: EndpointId,
+        relay_id: Option<RelayId>,
+    ) -> Option<BoxStream<Result<Item, Error>>> {
+        self.inner.resolve_with_relay(endpoint_id, relay_id)
     }
 }
 
@@ -349,6 +357,18 @@ pub trait AddressLookup: std::fmt::Debug + Send + Sync + 'static {
     fn resolve(&self, _endpoint_id: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
         None
     }
+
+    /// Resolves the [`Item`] for the given [`EndpointId`], optionally using an
+    /// Ed25519 [`RelayId`] routing locator (used by n0 DNS and pkarr lookup).
+    ///
+    /// By default this ignores `relay_id` and delegates to [`Self::resolve`].
+    fn resolve_with_relay(
+        &self,
+        endpoint_id: EndpointId,
+        _relay_id: Option<RelayId>,
+    ) -> Option<BoxStream<Result<Item, Error>>> {
+        self.resolve(endpoint_id)
+    }
 }
 
 impl<T: AddressLookup> AddressLookup for Arc<T> {
@@ -358,6 +378,14 @@ impl<T: AddressLookup> AddressLookup for Arc<T> {
 
     fn resolve(&self, endpoint_id: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
         self.as_ref().resolve(endpoint_id)
+    }
+
+    fn resolve_with_relay(
+        &self,
+        endpoint_id: EndpointId,
+        relay_id: Option<RelayId>,
+    ) -> Option<BoxStream<Result<Item, Error>>> {
+        self.as_ref().resolve_with_relay(endpoint_id, relay_id)
     }
 }
 
@@ -566,6 +594,16 @@ impl AddressLookupServices {
         &self,
         endpoint_id: EndpointId,
     ) -> impl Stream<Item = Result<Result<Item, Error>, AddressLookupFailed>> + use<> {
+        self.resolve_with_relay(endpoint_id, None)
+    }
+
+    /// Resolves the addressing information for an [`EndpointId`] across all configured
+    /// services, passing an optional Ed25519 [`RelayId`] for n0 DNS/pkarr lookup.
+    pub fn resolve_with_relay(
+        &self,
+        endpoint_id: EndpointId,
+        relay_id: Option<RelayId>,
+    ) -> impl Stream<Item = Result<Result<Item, Error>, AddressLookupFailed>> + use<> {
         self.metrics.lookups.inc();
         let services = self.services.read().expect("poisoned");
         if services.is_empty() {
@@ -573,7 +611,7 @@ impl AddressLookupServices {
         } else {
             let streams = services
                 .iter()
-                .filter_map(|service| service.resolve(endpoint_id));
+                .filter_map(|service| service.resolve_with_relay(endpoint_id, relay_id));
             AddressLookupStream::new(streams, self.metrics.clone())
         }
     }

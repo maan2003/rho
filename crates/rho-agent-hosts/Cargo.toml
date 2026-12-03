@@ -14,6 +14,7 @@ version.workspace = true
 client = [
   "dep:anyhow",
   "dep:base64",
+  "dep:blake3",
   "dep:futures",
   "dep:iroh",
   "dep:rand",
@@ -40,8 +41,9 @@ senax-encoder.workspace = true
 
 anyhow = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
-iroh = { workspace = true, optional = true }
+iroh = { workspace = true, features = ["tls-aws-lc-rs"], optional = true }
 rand = { workspace = true, optional = true }
 redb = { workspace = true, optional = true }
 rho-db = { workspace = true, optional = true }

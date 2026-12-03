@@ -21,6 +21,7 @@ crate-type = ["lib", "cdylib"]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(iroh_docsrs)"] }
 
 [dependencies]
+aws-lc-rs = { version = "1.13", default-features = false, features = ["aws-lc-sys"] }
 backon = { version = "1.4" }
 blake3 = { version = "1.8.3", default-features = false }
 bytes = "1.11"
@@ -28,7 +29,6 @@ ctutils = { version = "0.4.0", default-features = false }
 data-encoding = "2.2"
 
 derive_more = { version = "2.0.1", features = ["debug", "display", "from", "try_into", "deref", "from_str", "into_iterator"] }
-ed25519-dalek = { version = ">=3.0.0-rc.0,<4.0.0", features = ["serde", "rand_core", "zeroize", "pkcs8", "pem"] }
 http = "1"
 ipnet = "2"
 iroh-base = { version = "1.3.0", default-features = false, features = ["key", "relay"], path = "../iroh-base" }
@@ -47,7 +47,7 @@ noq-udp = { version = "1.3.0", default-features = false }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
 rustc-hash = "2"
-rustls = { version = "0.23.33", default-features = false }
+rustls = { version = "0.23.33", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 serde = { version = "1.0.219", features = ["derive", "rc"] }
 simple-dns = { version = "0.12", optional = true }
 smallvec = "1.11.1"
@@ -147,7 +147,7 @@ testdir = "0.10"
 cfg_aliases = { version = "0.2.2" }
 
 [features]
-default = ["metrics", "fast-apple-datapath", "portmapper", "tls-ring"]
+default = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"]
 portmapper = ["dep:portmapper"]
 metrics = ["iroh-metrics/metrics", "iroh-relay/metrics"]
 test-utils = ["iroh-relay/test-utils", "iroh-relay/server", "dep:axum", "dep:simple-dns"]
@@ -156,9 +156,9 @@ platform-verifier = ["iroh-relay/platform-verifier"]
 qlog = ["noq/qlog"]
 # Use private Apple APIs to send multiple packets in a single syscall.
 fast-apple-datapath = ["noq/fast-apple-datapath"]
-# Use ring as the crypto backend.
+# Use ring as the crypto backend for outbound HTTPS.
 tls-ring = ["noq/ring", "iroh-relay/tls-ring", "iroh-dns/tls-ring"]
-# Use aws-lc-rs as the crypto backend, unless `ring` is also enabled.
+# Use aws-lc-rs as the crypto backend.
 tls-aws-lc-rs = ["noq/aws-lc-rs", "iroh-relay/tls-aws-lc-rs", "iroh-dns/tls-aws-lc-rs"]
 # Unstable: Custom transport API (may change without notice)
 unstable-custom-transports = []

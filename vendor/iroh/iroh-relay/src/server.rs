@@ -36,7 +36,7 @@ use http::{
 };
 use http_body_util::Full;
 use hyper::body::Incoming;
-use iroh_base::EndpointId;
+use iroh_base::RelayId as EndpointId;
 #[cfg(feature = "test-utils")]
 use iroh_base::RelayUrl;
 use n0_error::{e, stack_error};
@@ -1190,7 +1190,7 @@ mod tests {
     use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
     use http::StatusCode;
-    use iroh_base::{EndpointId, RelayUrl, SecretKey};
+    use iroh_base::{RelayId as EndpointId, RelaySecretKey as SecretKey, RelayUrl};
     use iroh_dns::dns::DnsResolver;
     use n0_error::{Result, StackResultExt, StdResultExt};
     use n0_future::{SinkExt, StreamExt};

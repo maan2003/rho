@@ -38,7 +38,7 @@ use std::{
 };
 
 use backon::{Backoff, BackoffBuilder, ExponentialBuilder};
-use iroh_base::{EndpointId, RelayUrl, SecretKey};
+use iroh_base::{RelayId as EndpointId, RelaySecretKey as SecretKey, RelayUrl};
 use iroh_relay::{
     self as relay, PingTracker, RelayMap,
     client::{Client, ConnectError, RecvError, SendError},
@@ -1512,7 +1512,7 @@ mod tests {
         time::Duration,
     };
 
-    use iroh_base::{EndpointId, RelayUrl, SecretKey};
+    use iroh_base::{RelayId as EndpointId, RelaySecretKey as SecretKey, RelayUrl};
     use iroh_relay::{
         PingTracker,
         protos::relay::Datagrams,

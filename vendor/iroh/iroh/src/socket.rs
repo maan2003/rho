@@ -25,7 +25,7 @@ use std::{
     },
 };
 
-use iroh_base::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
+use iroh_base::{EndpointAddr, EndpointId, RelayId, RelaySecretKey, RelayUrl, TransportAddr};
 use iroh_relay::{RelayConfig, RelayMap};
 use mapped_addrs::MultipathMappedAddr;
 use n0_error::{AnyError, anyerr, bail, e, stack_error};
@@ -163,8 +163,11 @@ pub(crate) struct Options {
     /// The configuration for the different transports.
     pub(crate) transports: Vec<TransportConfig>,
 
-    /// Secret key for this endpoint.
-    pub(crate) secret_key: SecretKey,
+    /// Secret key for this endpoint (ML-DSA-65).
+    pub(crate) secret_key: crate::SecretKey,
+
+    /// Ed25519 routing key used solely for n0 relay registration and pkarr publishing.
+    pub(crate) routing_key: RelaySecretKey,
 
     /// Optional user-defined Address Lookup data.
     pub(crate) address_lookup_user_data: Option<UserData>,
@@ -233,6 +236,8 @@ impl Drop for EndpointInner {
 #[derive(derive_more::Debug)]
 pub(crate) struct StaticConfig {
     pub(crate) tls_config: tls::TlsConfig,
+    /// Ed25519 routing key for n0 relay registration and pkarr publishing.
+    pub(crate) routing_key: RelaySecretKey,
     #[debug("QuicServerConifg")]
     pub(crate) server_config: QuicServerConfig,
     #[debug("QuicClientConfig")]
@@ -366,6 +371,8 @@ pub(crate) struct Socket {
     #[cfg(not(wasm_browser))]
     dns_resolver: DnsResolver,
     relay_map: RelayMap,
+    /// Our Ed25519 routing ID for n0 relay registration and pkarr publishing.
+    routing_id: RelayId,
 
     /// Optional Address Lookup
     address_lookup: address_lookup::AddressLookupServices,
@@ -681,7 +688,7 @@ impl Socket {
             return;
         }
         if let Some(url) = relay_url {
-            addrs.push(TransportAddr::Relay(url));
+            addrs.push(TransportAddr::Relay(url, self.routing_id));
         }
 
         let mut data = EndpointData::new(addrs);
@@ -873,6 +880,7 @@ impl EndpointInner {
 
         let Options {
             secret_key,
+            routing_key,
             transports: transport_configs,
             address_lookup_user_data,
             #[cfg(not(wasm_browser))]
@@ -917,9 +925,11 @@ impl EndpointInner {
 
         let ipv6_reported = Arc::new(AtomicBool::new(false));
 
+        let routing_id = routing_key.public();
+
         let relay_actor_config = RelayActorConfig {
             my_relay: HomeRelayWatch::default(),
-            secret_key: secret_key.clone(),
+            secret_key: routing_key,
             #[cfg(not(wasm_browser))]
             dns_resolver: dns_resolver.clone(),
             proxy_url: proxy_url.clone(),
@@ -989,6 +999,7 @@ impl EndpointInner {
             mapped_addrs: remote_map.mapped_addrs.clone(),
             address_lookup,
             relay_map: relay_map.clone(),
+            routing_id,
             address_lookup_user_data: RwLock::new(address_lookup_user_data),
             configured_addrs: RwLock::new(configured_addrs),
             direct_addrs,

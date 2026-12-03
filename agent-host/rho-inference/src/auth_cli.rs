@@ -65,7 +65,7 @@ pub enum AuthArgs {
 }
 
 pub fn run_auth_cli(command: AuthArgs) -> Result<()> {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::ensure_crypto_provider();
     match command {
         AuthArgs::Add => {
             let name = prompt_with_default("Auth namespace", DEFAULT_AUTH_NAME)?;

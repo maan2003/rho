@@ -18,7 +18,13 @@ use zbus::zvariant::{OwnedValue, Value as BusValue};
 
 const RP_ID: &str = "gui.rho.dev";
 const SALT: &[u8; 32] = b"rho iroh identity v1 (32 bytes)!";
+const PQ_KEY_CONTEXT: &str = "rho 2026-12 iroh mldsa65";
 const IDENTITY: TableDefinition<(), Sen<Credential>> = TableDefinition::new("rho_fido_identity_v1");
+
+fn derive_secret_key(secret: &[u8; 32]) -> iroh::SecretKey {
+    let pq = blake3::derive_key(PQ_KEY_CONTEXT, secret);
+    iroh::SecretKey::from_bytes(&pq)
+}
 static DB: OnceLock<RhoDb> = OnceLock::new();
 static ENDPOINT: tokio::sync::OnceCell<iroh::Endpoint> = tokio::sync::OnceCell::const_new();
 
@@ -70,7 +76,7 @@ pub async fn endpoint() -> anyhow::Result<iroh::Endpoint> {
             );
             let result = portal("GetCredential", &assertion_request(&credential)).await?;
             let secret = parse_assertion(&result)?;
-            rho_rpc::bind_iroh_client(iroh::SecretKey::from_bytes(&secret)).await
+            rho_rpc::bind_iroh_client(derive_secret_key(&secret)).await
         })
         .await
         .cloned()
@@ -306,9 +312,16 @@ mod tests {
         );
         let bytes = [19_u8; 32];
         let response = json!({"clientExtensionResults":{"hmacGetSecret":{"output1": URL_SAFE_NO_PAD.encode(bytes)}}});
+        let secret = derive_secret_key(&parse_assertion(&response).unwrap());
+        let expected = derive_secret_key(&bytes);
+        assert_eq!(secret.public(), expected.public());
         assert_eq!(
-            iroh::SecretKey::from_bytes(&parse_assertion(&response).unwrap()).public(),
-            iroh::SecretKey::from_bytes(&bytes).public()
+            secret.derive_routing_key().public(),
+            expected.derive_routing_key().public()
+        );
+        assert_ne!(
+            secret.to_bytes(),
+            secret.derive_routing_key().to_bytes()
         );
         assert!(
             parse_assertion(

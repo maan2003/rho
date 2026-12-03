@@ -108,7 +108,8 @@ fn decode_result(bytes: &[u8]) -> anyhow::Result<MessageResult> {
 /// for as long as the connection stays open. Whatever is not a message is
 /// refused like one to nobody: a harness says no more than that.
 pub async fn serve(pool: Arc<AgentPool>, connection: Connection) {
-    serve_messages(connection, move |endpoint, envelope| {
+    let endpoint = EndpointId(*connection.remote_id().as_bytes());
+    serve_messages(connection, move |_, envelope| {
         let pool = pool.clone();
         async move { pool.gccp_receive(endpoint, envelope).await }
     })
@@ -170,13 +171,15 @@ async fn exchange(connection: &Connection, envelope: &Envelope) -> anyhow::Resul
 /// every message to it, until it closes.
 pub struct IrohTransport {
     endpoint: iroh::Endpoint,
+    db: rho_db::RhoDb,
     connections: std::sync::Mutex<HashMap<EndpointId, Connection>>,
 }
 
 impl IrohTransport {
-    pub fn new(endpoint: iroh::Endpoint) -> Self {
+    pub fn new(endpoint: iroh::Endpoint, db: rho_db::RhoDb) -> Self {
         Self {
             endpoint,
+            db,
             connections: std::sync::Mutex::default(),
         }
     }
@@ -193,8 +196,17 @@ impl IrohTransport {
     }
 
     async fn connect(&self, endpoint: EndpointId) -> anyhow::Result<Connection> {
-        let id = iroh::EndpointId::from_bytes(&endpoint.0).context("not an endpoint id")?;
-        let connection = self.endpoint.connect(id, ALPN).await?;
+        let mut target = iroh::EndpointAddr::new(iroh::EndpointId::from_bytes(&endpoint.0));
+        let routing = {
+            let read = self.db.read();
+            rho_iroh_auth::gccp_hosts::route(&read, &endpoint.0)
+        };
+        if let Some(routing) = routing {
+            let routing_id =
+                iroh::RelayId::from_bytes(&routing).context("invalid GCCP relay routing id")?;
+            target = target.with_relay_routing(routing_id);
+        }
+        let connection = self.endpoint.connect(target, ALPN).await?;
         self.connections
             .lock()
             .expect("poison")
@@ -395,7 +407,13 @@ mod tests {
                 .bind()
                 .await?;
             lookup.add_endpoint_info(server.addr());
-            let transport = IrohTransport::new(client.clone());
+            let db = rho_db::RhoDb::in_memory();
+            {
+                let mut write = db.write().await;
+                rho_iroh_auth::gccp_hosts::init(&mut write);
+                write.commit();
+            }
+            let transport = IrohTransport::new(client.clone(), db);
             let to = EndpointId(*server.id().as_bytes());
 
             let (seen, mut received) = tokio::sync::mpsc::unbounded_channel();

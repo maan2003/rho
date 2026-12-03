@@ -20,7 +20,7 @@ clap.workspace = true
 dirs.workspace = true
 futures.workspace = true
 google-server.workspace = true
-iroh.workspace = true
+iroh = { workspace = true, features = ["tls-aws-lc-rs"] }
 libc.workspace = true
 notion-server.workspace = true
 octo-server.workspace = true

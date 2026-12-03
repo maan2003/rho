@@ -50,7 +50,7 @@ use std::{
     sync::Arc,
 };
 
-use iroh_base::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
+use iroh_base::{EndpointAddr, EndpointId, RelayId, RelaySecretKey, RelayUrl, TransportAddr};
 use n0_error::{ensure, stack_error};
 use url::Url;
 
@@ -107,9 +107,10 @@ impl EndpointData {
         self
     }
 
-    /// Adds the relay URL to the end of the endpoint data, unless it already existed.
-    pub fn add_relay_url(&mut self, relay_url: RelayUrl) {
-        let addr = TransportAddr::Relay(relay_url);
+    /// Adds the relay URL paired with a relay routing ID to the end of the endpoint data,
+    /// unless it already existed.
+    pub fn add_relay_url(&mut self, relay_url: RelayUrl, relay_id: RelayId) {
+        let addr = TransportAddr::Relay(relay_url, relay_id);
         if !self.addrs.contains(&addr) {
             self.addrs.push(addr);
         }
@@ -145,13 +146,13 @@ impl EndpointData {
     /// Removes all relay URLs from the endpoint data.
     pub fn clear_relay_urls(&mut self) {
         self.addrs
-            .retain(|addr| !matches!(addr, TransportAddr::Relay(_)));
+            .retain(|addr| !matches!(addr, TransportAddr::Relay(..)));
     }
 
     /// Returns the relay URL of the endpoint.
     pub fn relay_urls(&self) -> impl Iterator<Item = &RelayUrl> {
         self.addrs.iter().filter_map(|addr| match addr {
-            TransportAddr::Relay(url) => Some(url),
+            TransportAddr::Relay(url, _) => Some(url),
             _ => None,
         })
     }
@@ -272,7 +273,15 @@ impl AddrFilter {
 
     /// Only keep direct IP addresses.
     pub fn ip_only() -> Self {
-        Self::new(|addrs| Cow::Owned(addrs.iter().filter(|a| !a.is_relay()).cloned().collect()))
+        Self::new(|addrs| {
+            Cow::Owned(
+                addrs
+                    .iter()
+                    .filter(|a| !a.is_relay() && !a.is_relay_routing())
+                    .cloned()
+                    .collect(),
+            )
+        })
     }
 
     /// Apply the address filter function to a set of addresses.
@@ -387,9 +396,9 @@ impl EndpointInfo {
         Self { endpoint_id, data }
     }
 
-    /// Adds the relay URL and returns the updated endpoint info.
-    pub fn with_relay_url(mut self, relay_url: RelayUrl) -> Self {
-        self.data.add_relay_url(relay_url);
+    /// Adds the relay URL paired with a relay routing ID and returns the updated endpoint info.
+    pub fn with_relay_url(mut self, relay_url: RelayUrl, relay_id: RelayId) -> Self {
+        self.data.add_relay_url(relay_url, relay_id);
         self
     }
 
@@ -422,9 +431,9 @@ impl EndpointInfo {
         }
     }
 
-    /// Converts to TXT attributes.
-    pub(crate) fn to_attrs(&self) -> TxtAttrs<IrohAttr> {
-        endpoint_info_to_attrs(self)
+    /// Converts to TXT attributes under the given Ed25519 relay routing ID.
+    pub(crate) fn to_attrs(&self, relay_id: RelayId) -> TxtAttrs<IrohAttr> {
+        endpoint_data_to_attrs(relay_id, &self.data)
     }
 
     /// Returns the transport addr information.
@@ -447,71 +456,80 @@ impl EndpointInfo {
         self.data.ip_addrs()
     }
 
-    /// Parses a [`EndpointInfo`] from DNS TXT lookup results.
+    /// Parses an [`EndpointInfo`] from DNS TXT lookup results, associating the
+    /// resolved transport addresses with `endpoint_id`.
     ///
-    /// The `domain_name` is the queried DNS name (e.g. `_iroh.<z32>.<origin>`).
+    /// The `domain_name` is the queried DNS name (e.g. `_iroh.<z32-relay-id>.<origin>`).
     /// The `lookup` iterator yields TXT record values that implement [`Display`].
     pub fn from_txt_lookup(
+        endpoint_id: EndpointId,
         domain_name: String,
         lookup: impl Iterator<Item = impl Display>,
     ) -> Result<Self, ParseError> {
         let attrs: TxtAttrs<IrohAttr> = TxtAttrs::from_txt_lookup(domain_name, lookup)?;
-        Ok(endpoint_info_from_attrs(&attrs))
+        let data = endpoint_data_from_attrs(&attrs);
+        Ok(Self { endpoint_id, data })
     }
 
-    /// Parses a [`EndpointInfo`] from a [`pkarr::SignedPacket`].
-    pub fn from_pkarr_signed_packet(packet: &pkarr::SignedPacket) -> Result<Self, ParseError> {
+    /// Parses an [`EndpointInfo`] from a [`pkarr::SignedPacket`], associating the
+    /// resolved transport addresses with `endpoint_id`.
+    pub fn from_pkarr_signed_packet(
+        endpoint_id: EndpointId,
+        packet: &pkarr::SignedPacket,
+    ) -> Result<Self, ParseError> {
         let attrs: TxtAttrs<IrohAttr> = TxtAttrs::from_pkarr_signed_packet(packet)?;
-        Ok(endpoint_info_from_attrs(&attrs))
+        let data = endpoint_data_from_attrs(&attrs);
+        Ok(Self { endpoint_id, data })
     }
 
     /// Creates a [`pkarr::SignedPacket`].
     ///
-    /// This constructs a DNS packet and signs it with a [`SecretKey`].
+    /// This constructs a DNS packet and signs it with the endpoint's Ed25519 [`RelaySecretKey`].
     pub fn to_pkarr_signed_packet(
         &self,
-        secret_key: &SecretKey,
+        routing_key: &RelaySecretKey,
         ttl: u32,
     ) -> Result<pkarr::SignedPacket, EncodingError> {
-        self.to_attrs().to_pkarr_signed_packet(secret_key, ttl)
+        self.to_attrs(routing_key.public())
+            .to_pkarr_signed_packet(routing_key, ttl)
     }
 
     /// Converts into a list of `{key}={value}` strings.
-    pub fn to_txt_strings(&self) -> Vec<String> {
-        self.to_attrs().to_txt_strings().collect()
+    pub fn to_txt_strings(&self, relay_id: RelayId) -> Vec<String> {
+        self.to_attrs(relay_id).to_txt_strings().collect()
     }
 }
 
-/// Convert [`EndpointInfo`] to [`TxtAttrs`].
-fn endpoint_info_to_attrs(info: &EndpointInfo) -> TxtAttrs<IrohAttr> {
+/// Convert [`EndpointData`] to [`TxtAttrs`].
+fn endpoint_data_to_attrs(relay_id: RelayId, data: &EndpointData) -> TxtAttrs<IrohAttr> {
     let mut attrs = vec![];
-    for addr in &info.data.addrs {
+    for addr in &data.addrs {
         match addr {
-            TransportAddr::Relay(url) => attrs.push((IrohAttr::Relay, url.to_string())),
+            TransportAddr::Relay(url, _) => attrs.push((IrohAttr::Relay, url.to_string())),
             TransportAddr::Ip(addr) => attrs.push((IrohAttr::Addr, addr.to_string())),
             TransportAddr::Custom(addr) => attrs.push((IrohAttr::Addr, addr.to_string())),
             _ => {}
         }
     }
 
-    if let Some(user_data) = &info.data.user_data {
+    if let Some(user_data) = &data.user_data {
         attrs.push((IrohAttr::UserData, user_data.to_string()));
     }
-    TxtAttrs::from_parts(info.endpoint_id, attrs.into_iter())
+    TxtAttrs::from_parts(relay_id, attrs.into_iter())
 }
 
-/// Parse [`EndpointInfo`] from [`TxtAttrs`].
-fn endpoint_info_from_attrs(attrs: &TxtAttrs<IrohAttr>) -> EndpointInfo {
+/// Parse [`EndpointData`] from [`TxtAttrs`].
+fn endpoint_data_from_attrs(attrs: &TxtAttrs<IrohAttr>) -> EndpointData {
     use iroh_base::CustomAddr;
 
-    let endpoint_id = attrs.endpoint_id();
+    let relay_id = attrs.relay_id();
     let a = attrs.attrs();
     let relay_urls = a
         .get(&IrohAttr::Relay)
         .into_iter()
         .flatten()
         .filter_map(|s| Url::parse(s).ok())
-        .map(|url| TransportAddr::Relay(url.into()));
+        .map(|url| TransportAddr::Relay(url.into(), relay_id));
     let addrs = a
         .get(&IrohAttr::Addr)
         .into_iter()
@@ -536,14 +554,14 @@ fn endpoint_info_from_attrs(attrs: &TxtAttrs<IrohAttr>) -> EndpointInfo {
     data.set_user_data(user_data);
     data.add_addrs(relay_urls.chain(addrs));
 
-    EndpointInfo { endpoint_id, data }
+    data
 }
 
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
 
-    use iroh_base::{EndpointId, SecretKey, TransportAddr};
+    use iroh_base::{EndpointId, RelayId, RelaySecretKey, TransportAddr};
     use n0_error::Result;
 
     use super::{EndpointData, EndpointInfo};
@@ -551,32 +569,37 @@ mod tests {
 
     #[test]
     fn txt_attr_roundtrip() {
+        let routing_key =
+            RelaySecretKey::from_str("vpnk377obfvzlipnsfbqba7ywkkenc4xlpmovt5tsfujoa75zqia")
+                .unwrap();
+        let relay_id = routing_key.public();
         let endpoint_data = EndpointData::from_iter([
-            TransportAddr::Relay("https://example.com".parse().unwrap()),
+            TransportAddr::Relay("https://example.com".parse().unwrap(), relay_id),
             TransportAddr::Ip("127.0.0.1:1234".parse().unwrap()),
         ])
         .with_user_data("foobar".parse().unwrap());
-        let endpoint_id = "vpnk377obfvzlipnsfbqba7ywkkenc4xlpmovt5tsfujoa75zqia"
-            .parse()
-            .unwrap();
+        let endpoint_id = EndpointId::from_bytes(&[7; 32]);
         let expected = EndpointInfo::from_parts(endpoint_id, endpoint_data);
-        let attrs = expected.to_attrs();
-        let actual = super::endpoint_info_from_attrs(&attrs);
+        let attrs = expected.to_attrs(relay_id);
+        let actual = EndpointInfo::from_parts(endpoint_id, super::endpoint_data_from_attrs(&attrs));
         assert_eq!(expected, actual);
     }
 
     #[test]
     fn signed_packet_roundtrip() {
-        let secret_key =
-            SecretKey::from_str("vpnk377obfvzlipnsfbqba7ywkkenc4xlpmovt5tsfujoa75zqia").unwrap();
+        let routing_key =
+            RelaySecretKey::from_str("vpnk377obfvzlipnsfbqba7ywkkenc4xlpmovt5tsfujoa75zqia")
+                .unwrap();
+        let relay_id = routing_key.public();
         let endpoint_data = EndpointData::from_iter([
-            TransportAddr::Relay("https://example.com".parse().unwrap()),
+            TransportAddr::Relay("https://example.com".parse().unwrap(), relay_id),
             TransportAddr::Ip("127.0.0.1:1234".parse().unwrap()),
         ])
         .with_user_data("foobar".parse().unwrap());
-        let expected = EndpointInfo::from_parts(secret_key.public(), endpoint_data);
-        let packet = expected.to_pkarr_signed_packet(&secret_key, 30).unwrap();
-        let actual = EndpointInfo::from_pkarr_signed_packet(&packet).unwrap();
+        let endpoint_id = EndpointId::from_bytes(&[9; 32]);
+        let expected = EndpointInfo::from_parts(endpoint_id, endpoint_data);
+        let packet = expected.to_pkarr_signed_packet(&routing_key, 30).unwrap();
+        let actual = EndpointInfo::from_pkarr_signed_packet(endpoint_id, &packet).unwrap();
         assert_eq!(expected, actual);
     }
 
@@ -584,21 +607,23 @@ mod tests {
     fn txt_attr_roundtrip_with_custom_addr() {
         use iroh_base::CustomAddr;
 
+        let routing_key =
+            RelaySecretKey::from_str("vpnk377obfvzlipnsfbqba7ywkkenc4xlpmovt5tsfujoa75zqia")
+                .unwrap();
+        let relay_id = routing_key.public();
         let bt_addr = CustomAddr::from_parts(1, &[0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6]);
         let tor_addr = CustomAddr::from_parts(42, &[0xab; 32]);
 
         let endpoint_data = EndpointData::from_iter([
-            TransportAddr::Relay("https://example.com".parse().unwrap()),
+            TransportAddr::Relay("https://example.com".parse().unwrap(), relay_id),
             TransportAddr::Ip("127.0.0.1:1234".parse().unwrap()),
             TransportAddr::Custom(bt_addr),
             TransportAddr::Custom(tor_addr),
         ]);
-        let endpoint_id = "vpnk377obfvzlipnsfbqba7ywkkenc4xlpmovt5tsfujoa75zqia"
-            .parse()
-            .unwrap();
+        let endpoint_id = EndpointId::from_bytes(&[11; 32]);
         let expected = EndpointInfo::from_parts(endpoint_id, endpoint_data);
-        let attrs = expected.to_attrs();
-        let actual = super::endpoint_info_from_attrs(&attrs);
+        let attrs = expected.to_attrs(relay_id);
+        let actual = EndpointInfo::from_parts(endpoint_id, super::endpoint_data_from_attrs(&attrs));
         assert_eq!(expected, actual);
     }
 
@@ -606,35 +631,36 @@ mod tests {
     fn signed_packet_roundtrip_with_custom_addr() {
         use iroh_base::CustomAddr;
 
-        let secret_key =
-            SecretKey::from_str("vpnk377obfvzlipnsfbqba7ywkkenc4xlpmovt5tsfujoa75zqia").unwrap();
+        let routing_key =
+            RelaySecretKey::from_str("vpnk377obfvzlipnsfbqba7ywkkenc4xlpmovt5tsfujoa75zqia")
+                .unwrap();
+        let relay_id = routing_key.public();
 
         let bt_addr = CustomAddr::from_parts(1, &[0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6]);
         let tor_addr = CustomAddr::from_parts(42, &[0xab; 32]);
 
         let endpoint_data = EndpointData::from_iter([
-            TransportAddr::Relay("https://example.com".parse().unwrap()),
+            TransportAddr::Relay("https://example.com".parse().unwrap(), relay_id),
             TransportAddr::Ip("127.0.0.1:1234".parse().unwrap()),
             TransportAddr::Custom(bt_addr),
             TransportAddr::Custom(tor_addr),
         ])
         .with_user_data("foobar".parse().unwrap());
 
-        let expected = EndpointInfo::from_parts(secret_key.public(), endpoint_data);
-        let packet = expected.to_pkarr_signed_packet(&secret_key, 30).unwrap();
-        let actual = EndpointInfo::from_pkarr_signed_packet(&packet).unwrap();
+        let endpoint_id = EndpointId::from_bytes(&[12; 32]);
+        let expected = EndpointInfo::from_parts(endpoint_id, endpoint_data);
+        let packet = expected.to_pkarr_signed_packet(&routing_key, 30).unwrap();
+        let actual = EndpointInfo::from_pkarr_signed_packet(endpoint_id, &packet).unwrap();
         assert_eq!(expected, actual);
     }
 
-    /// There used to be a bug where uploading an EndpointAddr with more than only exactly
-    /// one relay URL or one publicly reachable IP addr would prevent connection
-    /// establishment.
-    ///
-    /// The reason was that only the first address was parsed (e.g. 192.168.96.145 in
-    /// this example), which could be a local, unreachable address.
     #[test]
     fn test_from_txt_lookup() -> Result {
         let name = "_iroh.dgjpkxyn3zyrk3zfads5duwdgbqpkwbjxfj4yt7rezidr3fijccy.dns.iroh.link.";
+        let relay_id = RelayId::from_str(
+            "1992d53c02cdc04566e5c0edb1ce83305cd550297953a047a445ea3264b54b18",
+        )?;
+        let endpoint_id = EndpointId::from_bytes(&[13; 32]);
         let records = vec![
             TxtRecordData::from(vec!["addr=192.168.96.145:60165".to_string()]),
             TxtRecordData::from(vec!["addr=213.208.157.87:60165".to_string()]),
@@ -642,16 +668,15 @@ mod tests {
                 "relay=https://euw1-1.relay.iroh.network./".to_string(),
             ]),
         ];
-        let endpoint_info = EndpointInfo::from_txt_lookup(name.to_string(), records.into_iter())?;
+        let endpoint_info =
+            EndpointInfo::from_txt_lookup(endpoint_id, name.to_string(), records.into_iter())?;
 
-        let expected_endpoint_info = EndpointInfo::new(EndpointId::from_str(
-            "1992d53c02cdc04566e5c0edb1ce83305cd550297953a047a445ea3264b54b18",
-        )?)
-        .with_relay_url("https://euw1-1.relay.iroh.network./".parse()?)
-        .with_ip_addrs(vec![
-            "192.168.96.145:60165".parse().unwrap(),
-            "213.208.157.87:60165".parse().unwrap(),
-        ]);
+        let expected_endpoint_info = EndpointInfo::new(endpoint_id)
+            .with_relay_url("https://euw1-1.relay.iroh.network./".parse()?, relay_id)
+            .with_ip_addrs(vec![
+                "192.168.96.145:60165".parse().unwrap(),
+                "213.208.157.87:60165".parse().unwrap(),
+            ]);
 
         assert_eq!(endpoint_info, expected_endpoint_info);
 

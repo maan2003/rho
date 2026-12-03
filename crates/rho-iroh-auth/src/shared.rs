@@ -1,11 +1,11 @@
 use std::fmt;
 
-use iroh::EndpointId;
 use iroh::endpoint::Connection;
+use iroh::{EndpointId, RelayId};
 use sha2::{Digest as _, Sha512};
 
-const ENROLLMENT_CODE_LABEL: &[u8] = b"rho-iroh-auth enrollment code v2";
-const TLS_EXPORTER_LABEL: &[u8] = b"rho-iroh-auth tls exporter v2";
+const ENROLLMENT_CODE_LABEL: &[u8] = b"rho-iroh-auth enrollment code v3";
+const TLS_EXPORTER_LABEL: &[u8] = b"rho-iroh-auth tls exporter v3";
 
 const ENROLLMENT_CODE_CHARS: usize = 10;
 const ENROLLMENT_CODE_BITS: usize = ENROLLMENT_CODE_CHARS * 5;
@@ -144,13 +144,17 @@ impl std::str::FromStr for PairingKey {
 }
 
 /// What an agent host prints for a client to pair with it:
-/// `rho://<endpoint-id>?key=<pairing-key>`, the endpoint id in the one text
-/// form rho gives it ([`rho_agent_types::EndpointId`]). The endpoint id is
-/// all iroh needs to find the host. The link names nothing: the client asks its
-/// user what to call the host.
+/// `rho://<mldsa-endpoint-id>?route=<ed25519-relay-id>&key=<pairing-key>`.
+///
+/// The endpoint id is the host's primary post-quantum ML-DSA-65 identity,
+/// verified unconditionally during the QUIC/TLS 1.3 handshake. `route` is an
+/// optional Ed25519 relay routing locator used only to look up the host on
+/// unmodified n0 relays / `dns.iroh.link`. The link names nothing: the client
+/// asks its user what to call the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairingLink {
     pub endpoint_id: EndpointId,
+    pub routing_id: Option<RelayId>,
     pub key: PairingKey,
 }
 
@@ -159,7 +163,15 @@ pub const PAIRING_SCHEME: &str = "rho://";
 impl fmt::Display for PairingLink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let endpoint_id = rho_agent_types::EndpointId(*self.endpoint_id.as_bytes());
-        write!(f, "{PAIRING_SCHEME}{endpoint_id}?key={}", self.key)
+        match self.routing_id {
+            Some(routing_id) => write!(
+                f,
+                "{PAIRING_SCHEME}{endpoint_id}?route={}&key={}",
+                routing_id.to_z32(),
+                self.key
+            ),
+            None => write!(f, "{PAIRING_SCHEME}{endpoint_id}?key={}", self.key),
+        }
     }
 }
 
@@ -176,17 +188,27 @@ impl std::str::FromStr for PairingLink {
             .trim_end_matches('/')
             .parse()
             .map_err(|error| format!("invalid endpoint id in pairing link: {error}"))?;
-        let endpoint_id = EndpointId::from_bytes(&endpoint_id.0)
-            .map_err(|error| format!("invalid endpoint id in pairing link: {error}"))?;
+        let endpoint_id = EndpointId::from_bytes(&endpoint_id.0);
+        let mut routing_id = None;
         let mut key = None;
         // Other parameters are room for what a later host adds.
         for pair in query.split('&') {
-            if let Some(("key", value)) = pair.split_once('=') {
-                key = Some(value.parse()?);
+            match pair.split_once('=') {
+                Some(("route", value)) => {
+                    routing_id = Some(
+                        RelayId::from_z32(value)
+                            .map_err(|error| format!("invalid route id in pairing link: {error}"))?,
+                    );
+                }
+                Some(("key", value)) => {
+                    key = Some(value.parse()?);
+                }
+                _ => {}
             }
         }
         Ok(Self {
             endpoint_id,
+            routing_id,
             key: key.ok_or("a pairing link has a key")?,
         })
     }
@@ -194,30 +216,30 @@ impl std::str::FromStr for PairingLink {
 
 pub(crate) fn enrollment_code(
     conn: &Connection,
-    server_endpoint_id: EndpointId,
-    client_endpoint_id: EndpointId,
+    server_id: EndpointId,
+    client_id: EndpointId,
 ) -> EnrollmentCode {
     let mut exporter = [0u8; 32];
-    let context = exporter_context(server_endpoint_id, client_endpoint_id);
+    let context = exporter_context(server_id, client_id);
     conn.export_keying_material(&mut exporter, TLS_EXPORTER_LABEL, &context)
         .expect("32-byte iroh enrollment TLS exporter");
 
     let mut hasher = Sha512::new();
     hash_len_prefixed(&mut hasher, ENROLLMENT_CODE_LABEL);
-    hash_len_prefixed(&mut hasher, server_endpoint_id.as_bytes());
-    hash_len_prefixed(&mut hasher, client_endpoint_id.as_bytes());
+    hash_len_prefixed(&mut hasher, server_id.as_bytes());
+    hash_len_prefixed(&mut hasher, client_id.as_bytes());
     hash_len_prefixed(&mut hasher, &exporter);
     let digest = hasher.finalize();
     let first_64 = u64::from_be_bytes(digest[..8].try_into().expect("8 bytes"));
     EnrollmentCode::from_bits(first_64 >> 14)
 }
 
-fn exporter_context(server_endpoint_id: EndpointId, client_endpoint_id: EndpointId) -> Vec<u8> {
+fn exporter_context(server_id: EndpointId, client_id: EndpointId) -> Vec<u8> {
     let mut context = Vec::with_capacity(16 + 32 + 32);
     context.extend_from_slice(b"server");
-    context.extend_from_slice(server_endpoint_id.as_bytes());
+    context.extend_from_slice(server_id.as_bytes());
     context.extend_from_slice(b"client");
-    context.extend_from_slice(client_endpoint_id.as_bytes());
+    context.extend_from_slice(client_id.as_bytes());
     context
 }
 
@@ -266,20 +288,32 @@ mod pairing_tests {
 
     #[test]
     fn a_link_reads_back_as_it_was_printed() {
+        let secret = iroh::SecretKey::from_bytes(&[3; 32]);
+        let routing_id = secret.derive_routing_key().public();
         let link = PairingLink {
-            endpoint_id: iroh::SecretKey::from_bytes(&[3; 32]).public(),
+            endpoint_id: secret.public(),
+            routing_id: Some(routing_id),
             key: PairingKey::from_bytes([0xa5; 32]),
         };
         let text = link.to_string();
         let z32 = link.endpoint_id.to_z32();
+        let route_z32 = routing_id.to_z32();
         assert!(text.starts_with(&format!("rho://{z32}?")), "{text}");
+        assert!(text.contains(&format!("route={route_z32}")), "{text}");
         assert!(text.contains(&"a5".repeat(32)), "{text}");
         assert_eq!(text.parse::<PairingLink>().unwrap(), link);
         // A later host may add parameters, in any order.
-        let reordered = format!("rho://{z32}?v=2&key={}", link.key);
+        let reordered = format!("rho://{z32}?v=2&key={}&route={route_z32}", link.key);
         assert_eq!(reordered.parse::<PairingLink>().unwrap(), link);
+        // Without a relay route, a link is still valid for local/direct hosts.
+        let local = PairingLink {
+            endpoint_id: secret.public(),
+            routing_id: None,
+            key: PairingKey::from_bytes([0xa5; 32]),
+        };
+        assert_eq!(local.to_string().parse::<PairingLink>().unwrap(), local);
         // Iroh's own hex is not rho's text for an endpoint.
-        let hex = format!("rho://{}?key={}", link.endpoint_id, link.key);
+        let hex = format!("rho://{}?route={route_z32}&key={}", link.endpoint_id, link.key);
         assert!(hex.parse::<PairingLink>().is_err(), "{hex}");
     }
 
@@ -296,13 +330,18 @@ mod pairing_tests {
     }
 
     #[test]
-    fn a_link_without_its_key_or_with_a_bad_one_is_refused() {
-        let id = iroh::SecretKey::from_bytes(&[3; 32]).public();
+    fn a_link_without_its_key_or_with_a_bad_route_is_refused() {
+        let secret = iroh::SecretKey::from_bytes(&[3; 32]);
+        let id = secret.public().to_z32();
+        let route = secret.derive_routing_key().public().to_z32();
+        let key = "00".repeat(32);
         for text in [
             format!("rho://{id}?v=2"),
-            format!("rho://{id}?key=abc"),
-            format!("rho://{id}?key={}", "g".repeat(64)),
-            format!("https://{id}?key={}", "0".repeat(64)),
+            format!("rho://{id}?route={route}"),
+            format!("rho://{id}?route=bad&key={key}"),
+            format!("rho://{id}?route={route}&key=abc"),
+            format!("rho://{id}?route={route}&key={}", "g".repeat(64)),
+            format!("https://{id}?route={route}&key={key}"),
         ] {
             assert!(text.parse::<PairingLink>().is_err(), "{text}");
         }

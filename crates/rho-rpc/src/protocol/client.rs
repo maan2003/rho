@@ -50,7 +50,8 @@ async fn local_connection(paths: &RuntimePaths) -> anyhow::Result<iroh::endpoint
         .get_or_try_init(crate::bind_ephemeral_iroh_client)
         .await?;
     let host = crate::local_host(paths)?;
-    let connection = crate::connect_host(endpoint, host, super::IROH_ALPN, Some(paths)).await?;
+    let connection =
+        crate::connect_host(endpoint, host, None, super::IROH_ALPN, Some(paths)).await?;
     match crate::authenticate_iroh_client(&connection, endpoint.id(), None).await? {
         rho_iroh_auth::ClientAuthResult::Approved => {}
         other => anyhow::bail!("the agent host did not trust this process: {other:?}"),

@@ -22,7 +22,7 @@ pub(crate) static ATTACH_HOST: Spelling = Spelling {
         ("connect", 6),
         ("ssh", 4),
     ],
-    argument: Some("name=local, name=iroh:<id>@<ssh host> or name=iroh:<id>"),
+    argument: Some("name=local, name=rho://…, or name=iroh:<endpoint>[.<route>][@<ssh host>]"),
 };
 
 pub(crate) static DETACH_HOST: Spelling = Spelling {
@@ -52,7 +52,7 @@ pub(crate) static LIST_HOSTS: Spelling = Spelling {
 /// What attaching a host asks: the name and the way to reach it, on one
 /// line, in the form the line takes.
 const ATTACH_QUESTION: &str = "attach host · name=local (this machine), \
-     name=iroh:<id>@<ssh host> (ssh), or name=iroh:<id> (security key):";
+     name=iroh:<endpoint>[.<route>]@<ssh host> (ssh), or name=iroh:<endpoint>[.<route>] (security key):";
 
 /// The commands about the hosts this window is attached to.
 pub(crate) fn commands(frame: Frame) -> Vec<Command> {

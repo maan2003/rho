@@ -78,7 +78,6 @@ impl Endpoints {
 }
 
 pub fn http_client() -> Client {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()

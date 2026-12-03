@@ -15,7 +15,8 @@ use std::{collections::BTreeSet, net::SocketAddr, pin::Pin, sync::Arc};
 
 #[cfg(not(wasm_browser))]
 use ipnet::{Ipv4Net, Ipv6Net};
-use iroh_base::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
+use iroh_base::{EndpointAddr, EndpointId, RelayId, RelaySecretKey, RelayUrl, TransportAddr};
+use crate::SecretKey;
 use iroh_relay::{RelayConfig, RelayMap, tls::CaTlsConfig};
 #[cfg(not(wasm_browser))]
 use n0_error::bail;
@@ -130,6 +131,7 @@ pub use crate::{net_report::NetReportConfig, portmapper::PortmapperConfig};
 #[derive(Debug)]
 pub struct Builder {
     secret_key: Option<SecretKey>,
+    routing_key: Option<RelaySecretKey>,
     alpn_protocols: Vec<Vec<u8>>,
     transport_config: QuicTransportConfig,
     keylog: bool,
@@ -200,6 +202,7 @@ impl Builder {
 
         Self {
             secret_key: Default::default(),
+            routing_key: None,
             alpn_protocols: Default::default(),
             transport_config: QuicTransportConfig::default(),
             keylog: Default::default(),
@@ -226,6 +229,9 @@ impl Builder {
     /// Binds the endpoint.
     pub async fn bind(self) -> Result<Endpoint, BindError> {
         let secret_key = self.secret_key.unwrap_or_else(SecretKey::generate);
+        let routing_key = self
+            .routing_key
+            .unwrap_or_else(|| secret_key.derive_routing_key());
 
         let crypto_provider = self
             .crypto_provider
@@ -239,15 +245,12 @@ impl Builder {
         let span = info_span!("endpoint", id = %secret_key.public().fmt_short());
         let _guard = span.enter();
 
-        let tls_config = tls::TlsConfig::new(
-            secret_key.clone(),
-            self.max_tls_tickets,
-            crypto_provider.clone(),
-        );
+        let tls_config = tls::TlsConfig::new(secret_key.clone());
         let static_config = StaticConfig {
             server_config: tls_config.make_server_config(self.keylog)?,
             client_config: tls_config.make_client_config(self.keylog)?,
             tls_config,
+            routing_key: routing_key.clone(),
             transport_config: self.transport_config.clone(),
             token_key,
             token_store: Arc::new(noq::TokenMemoryCache::default()),
@@ -273,6 +276,7 @@ impl Builder {
         let sock_opts = socket::Options {
             transports: self.transports,
             secret_key,
+            routing_key,
             address_lookup_user_data: self.address_lookup_user_data,
             proxy_url: self.proxy_url,
             #[cfg(not(wasm_browser))]
@@ -530,6 +534,17 @@ impl Builder {
     /// [`PublicKey`]: iroh_base::PublicKey
     pub fn secret_key(mut self, secret_key: SecretKey) -> Self {
         self.secret_key = Some(secret_key);
+        self
+    }
+
+    /// Overrides the Ed25519 routing key used strictly for n0 relay registration
+    /// and `pkarr` publishing.
+    ///
+    /// By default this is deterministically derived from [`Self::secret_key`] via
+    /// [`SecretKey::derive_routing_key`]. Most callers do not need to set this unless
+    /// rotating the relay routing locator independently of the ML-DSA-65 identity.
+    pub fn routing_key(mut self, key: RelaySecretKey) -> Self {
+        self.routing_key = Some(key);
         self
     }
 
@@ -1161,11 +1176,11 @@ impl Endpoint {
             .create_client_config(alpn_protocols, transport_config.clone());
 
         let dest_addr = mapped_addr.private_socket_addr();
-        let server_name = &tls::name::encode(endpoint_id);
+        let server_name = tls::name::encode(endpoint_id);
         let connect =
             self.inner
                 .noq_endpoint()
-                .connect_with(client_config, dest_addr, server_name)?;
+                .connect_with(client_config, dest_addr, &server_name)?;
 
         Ok(Connecting::new(connect, self.clone(), endpoint_id))
     }
@@ -1187,17 +1202,29 @@ impl Endpoint {
 
     // # Getter methods for properties of this Endpoint itself.
 
-    /// Returns the secret_key of this endpoint.
+    /// Returns the post-quantum ML-DSA-65 [`SecretKey`] of this endpoint.
     pub fn secret_key(&self) -> &SecretKey {
         &self.inner.static_config.tls_config.secret_key
     }
 
-    /// Returns the endpoint id of this endpoint.
+    /// Returns the post-quantum ML-DSA-65 [`EndpointId`] of this endpoint.
     ///
-    /// This ID is the unique addressing information of this endpoint and other peers must know
-    /// it to be able to connect to this endpoint.
+    /// This ID is the primary identity of this endpoint and all peer-to-peer
+    /// QUIC/TLS 1.3 connections authenticate against it.
     pub fn id(&self) -> EndpointId {
         self.inner.static_config.tls_config.secret_key.public()
+    }
+
+    /// Returns the Ed25519 [`RelaySecretKey`] used solely for n0 relay registration
+    /// and `pkarr` publishing.
+    pub fn routing_key(&self) -> &RelaySecretKey {
+        &self.inner.static_config.routing_key
+    }
+
+    /// Returns the Ed25519 [`RelayId`] used solely for n0 relay slot addressing
+    /// and `pkarr` (`dns.iroh.link`) lookup.
+    pub fn routing_id(&self) -> RelayId {
+        self.inner.static_config.routing_key.public()
     }
 
     /// Returns the current [`EndpointAddr`].
@@ -1290,13 +1317,14 @@ impl Endpoint {
         let watch_addrs = self.inner.ip_addrs();
         let watch_relay = self.inner.home_relay();
         let endpoint_id = self.id();
+        let routing_id = self.routing_id();
 
         watch_addrs.or(watch_relay).map(move |(addrs, relays)| {
             EndpointAddr::from_parts(
                 endpoint_id,
                 relays
                     .into_iter()
-                    .map(TransportAddr::Relay)
+                    .map(move |url| TransportAddr::Relay(url, routing_id))
                     .chain(addrs.into_iter().map(|x| TransportAddr::Ip(x.addr))),
             )
         })
@@ -1319,8 +1347,14 @@ impl Endpoint {
         // of connecting to us.
         let watch_relay = self.inner.home_relay();
         let endpoint_id = self.id();
+        let routing_id = self.routing_id();
         watch_relay.map(move |mut relays| {
-            EndpointAddr::from_parts(endpoint_id, relays.into_iter().map(TransportAddr::Relay))
+            EndpointAddr::from_parts(
+                endpoint_id,
+                relays
+                    .into_iter()
+                    .map(move |url| TransportAddr::Relay(url, routing_id)),
+            )
         })
     }
 
@@ -2074,7 +2108,8 @@ mod tests {
     };
 
     use assert_matches::assert_matches;
-    use iroh_base::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
+    use iroh_base::{EndpointAddr, EndpointId, RelayId, RelaySecretKey, RelayUrl, TransportAddr};
+    use crate::SecretKey;
     use iroh_dns::endpoint_info::UserData;
     use iroh_relay::{RelayConfig, RelayQuicConfig, server::Access, tls::CaTlsConfig};
     use n0_error::{AnyError as Error, Result, StdResultExt};

@@ -1,6 +1,6 @@
 //! DNS endpoint discovery for iroh
 
-use iroh_base::EndpointId;
+use iroh_base::{EndpointId, RelayId};
 use iroh_dns::dns::DnsResolver;
 pub use iroh_dns::dns::{N0_DNS_ENDPOINT_ORIGIN_PROD, N0_DNS_ENDPOINT_ORIGIN_STAGING};
 use n0_future::boxed::BoxStream;
@@ -111,18 +111,29 @@ impl AddressLookupBuilder for DnsAddressLookupBuilder {
 }
 
 impl AddressLookup for DnsAddressLookup {
-    fn resolve(
+    fn resolve_with_relay(
         &self,
         endpoint_id: EndpointId,
+        relay_id: Option<RelayId>,
     ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
+        let relay_id = relay_id?;
         let resolver = self.dns_resolver.clone();
         let origin_domain = self.origin_domain.clone();
-        let span =
-            debug_span!("DnsAddressLookup", lookup_id=%endpoint_id.fmt_short(), %origin_domain);
+        let span = debug_span!(
+            "DnsAddressLookup",
+            lookup_id = %endpoint_id.fmt_short(),
+            relay_id = %relay_id.fmt_short(),
+            %origin_domain
+        );
         let fut = async move {
             trace!("starting DNS lookup");
             let endpoint_info = resolver
-                .lookup_endpoint_by_id_staggered(&endpoint_id, &origin_domain, DNS_STAGGERING_MS)
+                .lookup_endpoint_by_relay_id_staggered(
+                    endpoint_id,
+                    &relay_id,
+                    &origin_domain,
+                    DNS_STAGGERING_MS,
+                )
                 .await
                 .inspect_err(|err| debug!("DNS lookup failed: {err:#}"))
                 .map_err(|e| AddressLookupError::from_err_any("dns", e))?;

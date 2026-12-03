@@ -518,9 +518,11 @@ async fn run(
         }
         AttachTarget::Iroh {
             endpoint_id,
+            routing_id,
             access,
         } => {
-            let (connection, endpoint) = connect_iroh(endpoint_id, &access, events).await?;
+            let (connection, endpoint) =
+                connect_iroh(endpoint_id, routing_id, &access, events).await?;
             (connection, endpoint, None)
         }
     };
@@ -807,8 +809,14 @@ async fn connect_local(
     // old process gone, and the next dial reaches the new one.
     let process = rho_rpc::watch_local_host(&paths, host).await?;
     let endpoint = client_endpoint().await?;
-    let connection =
-        rho_rpc::connect_host(&endpoint, host, rho_rpc::protocol::IROH_ALPN, Some(&paths)).await?;
+    let connection = rho_rpc::connect_host(
+        &endpoint,
+        host,
+        None,
+        rho_rpc::protocol::IROH_ALPN,
+        Some(&paths),
+    )
+    .await?;
     match rho_rpc::authenticate_iroh_client(&connection, endpoint.id(), None).await? {
         rho_iroh_auth::ClientAuthResult::Approved => Ok((connection, endpoint, process)),
         rho_iroh_auth::ClientAuthResult::Unavailable => {
@@ -822,6 +830,7 @@ async fn connect_local(
 
 async fn connect_iroh(
     host_id: iroh::EndpointId,
+    routing_id: Option<iroh::RelayId>,
     access: &IrohAccess,
     events: &EventSink,
 ) -> anyhow::Result<(iroh::endpoint::Connection, iroh::Endpoint)> {
@@ -857,8 +866,14 @@ async fn connect_iroh(
         IrohAccess::Link { key } => Some(key),
         _ => None,
     };
-    let connection =
-        rho_rpc::connect_host(&endpoint, host_id, rho_rpc::protocol::IROH_ALPN, None).await?;
+    let connection = rho_rpc::connect_host(
+        &endpoint,
+        host_id,
+        routing_id,
+        rho_rpc::protocol::IROH_ALPN,
+        None,
+    )
+    .await?;
     match rho_rpc::authenticate_iroh_client(&connection, endpoint.id(), pairing).await? {
         rho_iroh_auth::ClientAuthResult::Approved => {}
         rho_iroh_auth::ClientAuthResult::EnrollmentRequired(code)
@@ -910,9 +925,9 @@ async fn trust_in_memory_over_ssh(
         is_safe_remote_executable(remote_rho),
         "invalid remote rho executable path"
     );
-    // An endpoint id's text form has a fixed safe alphabet even though
+    // An endpoint id's z-base-32 text form has a fixed safe alphabet even though
     // OpenSSH sends the remote argv through the login shell.
-    let endpoint_id = rho_agent_types::EndpointId(*endpoint_id.as_bytes()).to_string();
+    let endpoint_id = endpoint_id.to_z32();
     // Nothing here can answer a password or a host key question: SSH
     // fails at once rather than waiting on a terminal nobody sees.
     let output = tokio::process::Command::new("ssh")
@@ -1092,8 +1107,10 @@ mod shutdown_tests {
             "the supervisor ends when quit closes it, rather than sleeping on"
         );
 
+        let secret = iroh::SecretKey::from([9; 32]);
         let (refusing, retry_refused, supervisor) = start(crate::AttachTarget::Iroh {
-            endpoint_id: iroh::SecretKey::from([9; 32]).public(),
+            endpoint_id: secret.public(),
+            routing_id: Some(secret.derive_routing_key().public()),
             access: crate::IrohAccess::Fido,
         });
         runtime.block_on(async {

@@ -93,7 +93,6 @@ pub fn router(
     slack_files_url: Url,
     events: Arc<Events>,
 ) -> Router {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let state = Arc::new(AppState {
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -318,6 +317,7 @@ mod tests {
     }
 
     async fn server(token: &'static str, slack: Url) -> String {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let app = router(
             Arc::new(move || Ok(token.to_owned())),
             Arc::new(move || Ok(token.to_owned())),
@@ -461,6 +461,7 @@ mod tests {
 
     #[tokio::test]
     async fn rho_events_long_polls_with_query_parameters() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (slack, seen) = fake_slack().await;
         let events = Arc::new(Events::default());
         let app = router(

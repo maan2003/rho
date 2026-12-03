@@ -10,7 +10,7 @@ use std::{
 };
 
 use conn::Conn;
-use iroh_base::{RelayUrl, SecretKey};
+use iroh_base::{RelaySecretKey as SecretKey, RelayUrl};
 #[cfg(not(wasm_browser))]
 use iroh_dns::dns::{DnsError, DnsResolver};
 #[cfg(wasm_browser)]

@@ -1193,7 +1193,7 @@ struct Elapsed;
 mod tests {
     use std::sync::Arc;
 
-    use iroh_base::{PublicKey, SecretKey};
+    use iroh_base::{RelayPublicKey as PublicKey, RelaySecretKey as SecretKey};
     use iroh_dns::dns::DnsResolver;
     use n0_error::{Result, StdResultExt, bail_any};
     use n0_future::{SinkExt, StreamExt};

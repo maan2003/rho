@@ -9,7 +9,7 @@ use std::{
     sync::atomic::Ordering,
 };
 
-use iroh_base::{PublicKey, SecretKey, Signature};
+use iroh_base::{RelayPublicKey as PublicKey, RelaySecretKey as SecretKey, RelaySignature as Signature};
 use n0_error::{AnyError, anyerr, e, stack_error};
 use portable_atomic::AtomicU64;
 use simple_dns::{CLASS, Name, Packet, ResourceRecord, rdata::RData};

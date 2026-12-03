@@ -636,6 +636,7 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
         Some(fd) => PlatformSecrets::handed(fd)?,
         None => PlatformSecrets::from_fd_store(),
     };
+    rho_rpc::install_crypto_provider()?;
     let runtime = start_runtime_sockets(args.runtime_dir, platform_secrets.clone())?;
 
     // The agent host's own cwd must never matter: agents each carry their own
@@ -748,9 +749,11 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
         &runtime.paths,
     )
     .await?;
+    let routing_id = listener.routing_id();
     eprintln!(
-        "rho-agent-host iroh endpoint: {}",
-        rho_agent_types::EndpointId(*listener.endpoint_id().as_bytes())
+        "rho-agent-host iroh endpoint: {}.{}",
+        listener.endpoint_id().to_z32(),
+        routing_id.to_z32(),
     );
     phases.mark("iroh");
 
@@ -766,10 +769,8 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
         init,
     )
     .await;
-    // Before any workset runs: its agents' addresses are on this endpoint.
-    pool.set_endpoint(rho_agent_types::EndpointId(
-        *listener.endpoint_id().as_bytes(),
-    ));
+    // Before any workset runs: its agents' addresses are on this endpoint's ML-DSA-65 identity.
+    pool.set_endpoint(rho_agent_types::EndpointId(*listener.endpoint_id().as_bytes()));
     if let Some(handoff) = handoff {
         pool.adopt(handoff.workers).await;
         phases.mark("adopt");
@@ -972,8 +973,12 @@ async fn run_iroh_listener(
 ) {
     // What agents send other harnesses leaves by this endpoint, so they see
     // this host's id.
+    let routing_id = listener.routing_id();
     services.pool.set_transport(
-        Arc::new(gccp::IrohTransport::new(listener.endpoint().clone())),
+        Arc::new(gccp::IrohTransport::new(
+            listener.endpoint().clone(),
+            services.db.clone(),
+        )),
         &rho_agent::host::pool::RETRY_WAITS,
     );
     while let Some(accepted) = tokio::select! {
@@ -1040,7 +1045,17 @@ async fn run_iroh_listener(
                                 .context("set iroh interactive stream priority")?;
                         }
                         let writer = rho_rpc::Writer::new(send);
-                        serve_stream(services, iroh_auth, caller, origin, open, recv, writer).await
+                        serve_stream(
+                            services,
+                            iroh_auth,
+                            routing_id,
+                            caller,
+                            origin,
+                            open,
+                            recv,
+                            writer,
+                        )
+                        .await
                     }
                     .await;
                     if let Err(error) = result {
@@ -1198,6 +1213,7 @@ impl Services {
 async fn serve_stream<R, W>(
     services: Arc<Services>,
     iroh_auth: rho_iroh_auth::IrohAuth,
+    routing_id: iroh::RelayId,
     caller: iroh::EndpointId,
     origin: rho_rpc::ClientOrigin,
     open: Open,
@@ -1217,6 +1233,7 @@ where
             host::serve(
                 services,
                 iroh_auth,
+                routing_id,
                 caller,
                 origin,
                 open.unpack()?,

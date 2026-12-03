@@ -46,6 +46,16 @@ enum SavedTarget {
     IrohFido {
         endpoint_id: String,
     },
+    IrohPq {
+        endpoint_id: String,
+        routing_id: Option<String>,
+        ssh_destination: String,
+        remote_rho: String,
+    },
+    IrohFidoPq {
+        endpoint_id: String,
+        routing_id: Option<String>,
+    },
 }
 
 impl SavedHost {
@@ -56,19 +66,22 @@ impl SavedHost {
             },
             AttachTarget::Iroh {
                 endpoint_id,
+                routing_id,
                 access,
             } => match access {
                 IrohAccess::Ssh {
                     ssh_destination,
                     remote_rho,
-                } => SavedTarget::Iroh {
+                } => SavedTarget::IrohPq {
                     endpoint_id: endpoint_id.to_string(),
+                    routing_id: routing_id.map(|id| id.to_string()),
                     ssh_destination: ssh_destination.clone(),
                     remote_rho: remote_rho.clone(),
                 },
                 // The key is spent once the host has seen it.
-                IrohAccess::Fido | IrohAccess::Link { .. } => SavedTarget::IrohFido {
+                IrohAccess::Fido | IrohAccess::Link { .. } => SavedTarget::IrohFidoPq {
                     endpoint_id: endpoint_id.to_string(),
+                    routing_id: routing_id.map(|id| id.to_string()),
                 },
             },
         };
@@ -89,23 +102,45 @@ impl SavedHost {
             SavedTarget::Local { runtime_dir } => AttachTarget::Local {
                 runtime_dir: std::path::PathBuf::from(runtime_dir),
             },
-            SavedTarget::Iroh {
+            SavedTarget::Iroh { .. } | SavedTarget::IrohFido { .. } => {
+                return Err(
+                    "saved host predates post-quantum ML-DSA-65 identity; re-attach with a fresh pairing link"
+                        .to_owned(),
+                );
+            }
+            SavedTarget::IrohPq {
                 endpoint_id,
+                routing_id,
                 ssh_destination,
                 remote_rho,
             } => AttachTarget::Iroh {
                 endpoint_id: endpoint_id
                     .parse()
                     .map_err(|error| format!("invalid iroh endpoint id: {error}"))?,
+                routing_id: routing_id
+                    .map(|s| {
+                        s.parse()
+                            .map_err(|error| format!("invalid relay routing id: {error}"))
+                    })
+                    .transpose()?,
                 access: IrohAccess::Ssh {
                     ssh_destination,
                     remote_rho,
                 },
             },
-            SavedTarget::IrohFido { endpoint_id } => AttachTarget::Iroh {
+            SavedTarget::IrohFidoPq {
+                endpoint_id,
+                routing_id,
+            } => AttachTarget::Iroh {
                 endpoint_id: endpoint_id
                     .parse()
                     .map_err(|error| format!("invalid iroh endpoint id: {error}"))?,
+                routing_id: routing_id
+                    .map(|s| {
+                        s.parse()
+                            .map_err(|error| format!("invalid relay routing id: {error}"))
+                    })
+                    .transpose()?,
                 access: IrohAccess::Fido,
             },
         };
@@ -173,6 +208,7 @@ mod tests {
             name: name.to_owned(),
             target: AttachTarget::Iroh {
                 endpoint_id: secret.public(),
+                routing_id: Some(secret.derive_routing_key().public()),
                 access: IrohAccess::Ssh {
                     ssh_destination: "fern".to_owned(),
                     remote_rho: "/opt/rho/bin/rho".to_owned(),
@@ -186,15 +222,23 @@ mod tests {
             AttachTarget::Local { runtime_dir } => format!("local:{}", runtime_dir.display()),
             AttachTarget::Iroh {
                 endpoint_id,
+                routing_id,
                 access,
-            } => match access {
-                IrohAccess::Ssh {
-                    ssh_destination,
-                    remote_rho,
-                } => format!("iroh:{endpoint_id}@{ssh_destination} via {remote_rho}"),
-                IrohAccess::Fido => format!("iroh:{endpoint_id} via security key"),
-                IrohAccess::Link { .. } => format!("iroh:{endpoint_id} via a pairing link"),
-            },
+            } => {
+                let route = routing_id
+                    .map(|id| format!(".{id}"))
+                    .unwrap_or_default();
+                match access {
+                    IrohAccess::Ssh {
+                        ssh_destination,
+                        remote_rho,
+                    } => format!("iroh:{endpoint_id}{route}@{ssh_destination} via {remote_rho}"),
+                    IrohAccess::Fido => format!("iroh:{endpoint_id}{route} via security key"),
+                    IrohAccess::Link { .. } => {
+                        format!("iroh:{endpoint_id}{route} via a pairing link")
+                    }
+                }
+            }
         };
         format!("{}={target}", spec.name)
     }
@@ -208,12 +252,14 @@ mod tests {
         let db = rho_db::client::open(dir.path()).unwrap();
         assert!(load(&db).is_empty(), "a fresh database saves nothing");
 
+        let fido_secret = iroh::SecretKey::from([9; 32]);
         let specs = vec![
             iroh_spec("fern"),
             HostSpec {
                 name: "fido".to_owned(),
                 target: AttachTarget::Iroh {
-                    endpoint_id: iroh::SecretKey::from([9; 32]).public(),
+                    endpoint_id: fido_secret.public(),
+                    routing_id: Some(fido_secret.derive_routing_key().public()),
                     access: IrohAccess::Fido,
                 },
             },
@@ -249,11 +295,14 @@ mod tests {
     fn a_linked_host_is_saved_without_its_key() {
         let dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(dir.path()).unwrap();
-        let endpoint_id = iroh::SecretKey::from([5; 32]).public();
+        let secret = iroh::SecretKey::from([5; 32]);
+        let endpoint_id = secret.public();
+        let routing_id = secret.derive_routing_key().public();
         let linked = HostSpec {
             name: "m2sh".to_owned(),
             target: AttachTarget::Iroh {
                 endpoint_id,
+                routing_id: Some(routing_id),
                 access: IrohAccess::Link {
                     key: "ab".repeat(32).parse().unwrap(),
                 },
@@ -263,7 +312,7 @@ mod tests {
         let loaded = load(&db);
         assert_eq!(
             loaded.iter().map(describe).collect::<Vec<_>>(),
-            [format!("m2sh=iroh:{endpoint_id} via security key")]
+            [format!("m2sh=iroh:{endpoint_id}.{routing_id} via security key")]
         );
     }
 
@@ -293,10 +342,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_ssh_row_decodes_after_new_variant_is_added() {
+    fn legacy_ed25519_rows_without_pq_identity_are_dropped() {
         let db_dir = tempfile::tempdir().unwrap();
         let db = rho_db::client::open(db_dir.path()).unwrap();
-        // The existing persisted enum discriminant must remain the SSH variant.
         let id = iroh::SecretKey::from([3; 32]).public();
         let old = SavedHosts {
             hosts: vec![SavedHost {
@@ -313,9 +361,6 @@ mod tests {
             write.open_table(SAVED).insert((), SenValue::borrowed(&old));
             write.commit();
         });
-        assert_eq!(
-            load(&db).iter().map(describe).collect::<Vec<_>>(),
-            [format!("legacy=iroh:{id}@older-host via /bin/rho")]
-        );
+        assert!(load(&db).is_empty());
     }
 }

@@ -178,6 +178,7 @@ rho-web-search = { path = "agent-host/rho-web-search" }
 rustix-openpty = "0.2"
 rustls = { version = "0.23", default-features = false, features = [
   "aws_lc_rs",
+  "prefer-post-quantum",
   "std",
   "tls12",
 ] }

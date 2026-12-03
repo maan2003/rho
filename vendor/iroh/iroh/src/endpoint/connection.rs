@@ -26,9 +26,8 @@ use std::{
 };
 
 use bytes::Bytes;
-use ed25519_dalek::{VerifyingKey, pkcs8::DecodePublicKey};
 use futures_util::{FutureExt, future::Shared};
-use iroh_base::{EndpointId, RelayUrl};
+use iroh_base::{EndpointId, RelayId, RelayUrl};
 use n0_error::{e, stack_error};
 use n0_future::{TryFutureExt, future::Boxed as BoxFuture, time::Duration};
 use noq::WeakConnectionHandle as NoqWeakConnectionHandle;
@@ -66,8 +65,8 @@ pub enum IncomingAddr {
     Relay {
         /// The URL of the relay.
         url: RelayUrl,
-        /// The endpoint ID of the remote peer.
-        endpoint_id: EndpointId,
+        /// The Ed25519 relay routing ID of the remote peer.
+        relay_id: RelayId,
     },
     /// A connection via a custom transport.
     Custom(iroh_base::CustomAddr),
@@ -77,7 +76,7 @@ impl From<IncomingAddr> for iroh_base::TransportAddr {
     fn from(addr: IncomingAddr) -> Self {
         match addr {
             IncomingAddr::Ip(addr) => Self::Ip(addr),
-            IncomingAddr::Relay { url, .. } => Self::Relay(url),
+            IncomingAddr::Relay { url, relay_id } => Self::Relay(url, relay_id),
             IncomingAddr::Custom(addr) => Self::Custom(addr),
         }
     }
@@ -87,7 +86,7 @@ impl From<transports::Addr> for IncomingAddr {
     fn from(addr: transports::Addr) -> Self {
         match addr {
             transports::Addr::Ip(addr) => Self::Ip(addr),
-            transports::Addr::Relay(url, endpoint_id) => Self::Relay { url, endpoint_id },
+            transports::Addr::Relay(url, relay_id) => Self::Relay { url, relay_id },
             transports::Addr::Custom(addr) => Self::Custom(addr),
         }
     }
@@ -372,44 +371,23 @@ fn static_info_from_conn(conn: &noq::Connection) -> Result<StaticInfo, Authentic
     Ok(StaticInfo { endpoint_id, alpn })
 }
 
-/// Returns the [`EndpointId`] from the peer's TLS certificate.
-///
-/// The [`PublicKey`] of an endpoint is also known as an [`EndpointId`].  This [`PublicKey`] is
-/// included in the TLS certificate presented during the handshake when connecting.
-/// This function allows you to get the [`EndpointId`] of the remote endpoint of this
-/// connection.
-///
-/// [`PublicKey`]: iroh_base::PublicKey
+/// Returns the post-quantum ML-DSA-65 [`EndpointId`] from the peer's TLS certificate.
 fn remote_id_from_noq_conn(conn: &noq::Connection) -> Result<EndpointId, RemoteEndpointIdError> {
-    let data = conn.peer_identity();
-    match data {
-        None => {
-            warn!("no peer certificate found");
-            Err(RemoteEndpointIdError::new())
-        }
-        Some(data) => match data.downcast::<Vec<rustls::pki_types::CertificateDer>>() {
-            Ok(certs) => {
-                if certs.len() != 1 {
-                    warn!(
-                        "expected a single peer certificate, but {} found",
-                        certs.len()
-                    );
-                    return Err(RemoteEndpointIdError::new());
-                }
-
-                let peer_id = EndpointId::from_verifying_key(
-                    VerifyingKey::from_public_key_der(&certs[0])
-                        .map_err(|_| RemoteEndpointIdError::new())?,
-                );
-
-                Ok(peer_id)
-            }
-            Err(err) => {
-                warn!("invalid peer certificate: {:?}", err);
-                Err(RemoteEndpointIdError::new())
-            }
-        },
-    }
+    let data = conn.peer_identity().ok_or_else(|| {
+        warn!("no peer certificate found");
+        RemoteEndpointIdError::new()
+    })?;
+    let certs = data
+        .downcast::<Vec<rustls::pki_types::CertificateDer>>()
+        .map_err(|err| {
+            warn!("invalid peer certificate: {:?}", err);
+            RemoteEndpointIdError::new()
+        })?;
+    let [spki] = certs.as_slice() else {
+        warn!("expected a single ML-DSA-65 RPK, but {} found", certs.len());
+        return Err(RemoteEndpointIdError::new());
+    };
+    Ok(crate::tls::endpoint_id_from_spki(spki.as_ref()))
 }
 
 /// An outgoing connection in progress.
@@ -1165,14 +1143,7 @@ impl Connection<HandshakeCompleted> {
         &self.data.info.alpn
     }
 
-    /// Returns the [`EndpointId`] from the peer's TLS certificate.
-    ///
-    /// The [`PublicKey`] of an endpoint is also known as an [`EndpointId`].  This [`PublicKey`] is
-    /// included in the TLS certificate presented during the handshake when connecting.
-    /// This function allows you to get the [`EndpointId`] of the remote endpoint of this
-    /// connection.
-    ///
-    /// [`PublicKey`]: iroh_base::PublicKey
+    /// Returns the verified post-quantum ML-DSA-65 [`EndpointId`] from the peer's TLS certificate.
     pub fn remote_id(&self) -> EndpointId {
         self.data.info.endpoint_id
     }
