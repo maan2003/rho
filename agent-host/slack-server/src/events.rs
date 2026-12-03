@@ -125,7 +125,7 @@ pub async fn run_socket_mode(
     app_token: TokenProvider,
     slack_api_url: Url,
 ) {
-    let client = crate::slack_http_client();
+    let client = Client::new();
     let mut reported = false;
     loop {
         if present(&app_token).is_none() {
@@ -175,13 +175,9 @@ async fn connect(
     let url = open["url"]
         .as_str()
         .context("apps.connections.open gave no url")?;
-    let connector = tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(
-        crate::slack_tls_config(&[]),
-    ));
-    let (mut socket, _) =
-        tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector))
-            .await
-            .context("connecting to the Socket Mode URL")?;
+    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .context("connecting to the Socket Mode URL")?;
     let mut check = tokio::time::interval(TOKEN_CHECK);
     loop {
         let frame = tokio::select! {

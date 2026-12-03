@@ -457,20 +457,22 @@ impl AuthenticatedIrohListener {
     }
 }
 
-/// Returns Rho's default process-wide `rustls` crypto provider enforcing
-/// post-quantum hybrid `X25519MLKEM768` key exchange and TLS 1.3 cipher suites
-/// only (zero classical fallback, zero TLS 1.2).
+/// Returns the default outbound TLS 1.3-only `CryptoProvider` for rho processes:
+/// `X25519MLKEM768` first (post-quantum hybrid), `SECP384R1` (P-384) second,
+/// then `X25519` and `SECP256R1` for compatibility with third-party servers
+/// that do not yet support ML-KEM (e.g. GitHub, Slack). TLS 1.2 is disabled.
 ///
-/// All default outbound HTTPS/WSS clients (Anthropic, OpenAI, Gemini, Google,
-/// Notion, web search, realtime) inherit this provider and fail closed against
-/// downgrade attacks. Explicit per-client compatibility configs exist only for
-/// third-party servers that do not yet support `X25519MLKEM768` (`octo-server`
-/// for GitHub, `slack-server` for Slack, and `iroh`'s n0 relay/pkarr HTTPS
-/// client which enforces `X25519MLKEM768` + `SECP384R1` with TLS 1.3 only).
+/// Peer-to-peer rho iroh endpoints never use this provider's classical fallback;
+/// they enforce `X25519MLKEM768`-only + `ML-DSA-65`-only inside `iroh`.
 #[cfg(any(feature = "server", feature = "native-client"))]
-pub fn pq_only_crypto_provider() -> rustls::crypto::CryptoProvider {
+pub fn preferred_outbound_crypto_provider() -> rustls::crypto::CryptoProvider {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+    ];
     provider.cipher_suites = vec![
         rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
         rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
@@ -484,7 +486,7 @@ pub fn install_crypto_provider() -> anyhow::Result<()> {
     // Another thread may install it between the check and the install;
     // the one that lands is as good.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = pq_only_crypto_provider().install_default();
+        let _ = preferred_outbound_crypto_provider().install_default();
     }
     anyhow::ensure!(
         rustls::crypto::CryptoProvider::get_default().is_some(),
@@ -1128,13 +1130,13 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[test]
-    fn default_outbound_provider_enforces_x25519mlkem768_and_tls13_only() {
-        let provider = pq_only_crypto_provider();
-        assert_eq!(provider.kx_groups.len(), 1);
+    fn outbound_provider_enforces_tls13_only_and_prefers_x25519mlkem768() {
+        let provider = preferred_outbound_crypto_provider();
         assert_eq!(
             provider.kx_groups[0].name(),
             rustls::NamedGroup::X25519MLKEM768
         );
+        assert_eq!(provider.kx_groups[1].name(), rustls::NamedGroup::secp384r1);
         assert!(!provider.cipher_suites.is_empty());
         assert!(
             provider
@@ -1142,10 +1144,9 @@ mod tests {
                 .iter()
                 .all(|suite| suite.version() == &rustls::version::TLS13)
         );
-        // Must still build cleanly under rustls::ALL_VERSIONS (as reqwest does).
         rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
             .with_protocol_versions(rustls::ALL_VERSIONS)
-            .expect("PQ-only provider builds with rustls::ALL_VERSIONS");
+            .expect("TLS 1.3-only provider builds cleanly with rustls::ALL_VERSIONS");
     }
 
     #[cfg(feature = "server")]

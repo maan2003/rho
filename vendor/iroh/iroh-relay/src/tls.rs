@@ -230,11 +230,9 @@ pub fn default_provider() -> Arc<CryptoProvider> {
 
 /// Returns the default crypto provider for outbound relay/pkarr HTTPS.
 ///
-/// Enforces TLS 1.3 cipher suites with `X25519MLKEM768` preferred and `SECP384R1`
-/// (P-384) as the floor (zero 256-bit ECC), so unmodified n0 relays and
-/// `dns.iroh.link` remain reachable today and automatically upgrade once they
-/// enable ML-KEM. All inner peer-to-peer QUIC traffic enforces `X25519MLKEM768`
-/// + `ML-DSA-65` only.
+/// Enforces TLS 1.3 only, preferring `X25519MLKEM768` and `SECP384R1` (P-384)
+/// with zero 256-bit ECC. All inner peer-to-peer QUIC traffic enforces
+/// `X25519MLKEM768` + `ML-DSA-65` only.
 #[cfg(all(feature = "tls-aws-lc-rs", not(feature = "tls-ring")))]
 pub fn default_provider() -> Arc<CryptoProvider> {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();

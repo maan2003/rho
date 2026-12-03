@@ -16,7 +16,6 @@ octo-types.workspace = true
 percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 rustls.workspace = true
-rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -18,44 +18,26 @@ mod state;
 use state::AppState;
 pub use state::{Gate, GitAccess, TokenProvider};
 
-/// TLS 1.3 client config for GitHub (`github.com`, `api.github.com`,
-/// `uploads.github.com`), which does not yet support `X25519MLKEM768` or P-384.
-/// Prefers `X25519MLKEM768` first so it upgrades automatically once GitHub
-/// enables ML-KEM, without weakening the process-wide PQ-only default provider.
-fn github_tls_config() -> rustls::ClientConfig {
-    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![
-        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
-        rustls::crypto::aws_lc_rs::kx_group::X25519,
-        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
-    ];
-    provider.cipher_suites = vec![
-        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
-        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
-        rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
-    ];
-    let provider = Arc::new(provider);
-    let verifier = Arc::new(
-        rustls_platform_verifier::Verifier::new(provider.clone())
-            .expect("platform TLS verifier initializes"),
-    );
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("TLS 1.3 supported")
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-    tls
-}
-
 pub fn router(token_provider: TokenProvider, gate: Gate, github_api_url: Url) -> Router {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+        ];
+        provider.cipher_suites = vec![
+            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
+            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
+            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+        ];
+        let _ = provider.install_default();
+    }
     let state = Arc::new(AppState {
         // No overall deadline: a clone or push may stream for long. A
         // GitHub that stops answering fails instead of holding the agent.
         client: Client::builder()
-            .tls_backend_preconfigured(github_tls_config())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(30))
             .read_timeout(std::time::Duration::from_secs(120))
