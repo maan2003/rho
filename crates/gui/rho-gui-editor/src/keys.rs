@@ -1086,6 +1086,13 @@ impl Core {
                 return;
             }
         };
+        let flattened;
+        let text: &String = if self.height == Height::Line {
+            flattened = single_line_paste(text);
+            &flattened
+        } else {
+            text
+        };
         let response = match then {
             Paste::Put(put, count) => {
                 let (pieces, typed) = self.registers.pasted(text);
@@ -2319,5 +2326,26 @@ mod changes;
 mod jump;
 mod number;
 mod rewrap;
+/// Flattens clipboard text pasted into a single-line prompt editor so trailing
+/// or embedded line breaks never push the caret onto an invisible second line.
+fn single_line_paste(text: &str) -> String {
+    let trimmed = text.trim_matches(['\r', '\n']);
+    let mut out = String::with_capacity(trimmed.len());
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            '\n' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests;

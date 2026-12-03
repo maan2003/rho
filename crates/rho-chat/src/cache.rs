@@ -67,6 +67,11 @@ const UNSENT: TableDefinition<u64, Sen<UnsentRow>> = TableDefinition::new("chat4
 /// knows them while the host is away.
 const RUNTIMES: TableDefinition<Host, Sen<RuntimeCatalogue>> =
     TableDefinition::new("chat4_runtimes");
+/// Temporary client-side map from pre-PQ Ed25519 host endpoints to their
+/// post-quantum ML-DSA-65 endpoints, discovered by matching the host's first
+/// logged message.
+const LEGACY_HOSTS: TableDefinition<Host, Host> =
+    TableDefinition::new("rho_legacy_host_endpoints_v1");
 
 /// A [`Draft`] on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
@@ -619,6 +624,9 @@ enum Write {
     },
     /// A host's log is not the one the copy holds: the copy starts over.
     Reset(Host),
+    /// Temporary pre-PQ -> ML-DSA-65 host migration: persist alias, move
+    /// outbox/drafts/unsent from `old` to `new`, and drop stale `old` mail.
+    MigrateHost(Host, Host),
     Outbox(Host, Kept),
     /// A thread's draft, by its address, as it stands; an empty one goes.
     /// A thread's draft by its address; none once it is empty.
@@ -709,6 +717,246 @@ fn preview(text: &str) -> String {
         result.push('…');
     }
     result
+}
+
+/// Matches two host logs by their earliest message `(id, at, from)` so a
+/// client can recognize a host whose `EndpointId` changed (pre-PQ Ed25519 ->
+/// ML-DSA-65) without touching the host protocol.
+pub(crate) fn same_first_message(a: &Message, b: &Message) -> bool {
+    a.id == b.id && a.at == b.at && a.from == b.from
+}
+
+/// Temporary client-side startup migration from pre-PQ Ed25519 host
+/// `EndpointId`s to post-quantum ML-DSA-65 `EndpointId`s.
+///
+/// 1. Loads any already-discovered `old -> new` mappings from
+///    `rho_legacy_host_endpoints_v1` and registers them with
+///    [`rho_dealer::address::register_host_alias`] so ledger marks, recent
+///    places, and focus entries resolve to the new host id.
+/// 2. Compares each attached host's earliest cached message in `chat9_mail`
+///    against unattached hosts in `chat9_cursor`; when they match, persists the
+///    mapping, migrates `outbox` / `draft` / `unsent` rows onto the new host
+///    id, and clears stale `old` mail cache tables.
+pub fn migrate_legacy_hosts(
+    db: &RhoDb,
+    attached: &[EndpointId],
+) -> Vec<(EndpointId, EndpointId)> {
+    let read = db.read();
+    let mut persisted: Vec<(EndpointId, EndpointId)> = Vec::new();
+    if read.has_table(LEGACY_HOSTS.name()) {
+        for (old, new) in read.open_table(LEGACY_HOSTS).iter() {
+            let old = EndpointId(old.value());
+            let new = EndpointId(new.value());
+            rho_dealer::address::register_host_alias(&old.to_string(), &new.to_string());
+            persisted.push((old, new));
+        }
+    }
+
+    let mut to_migrate: Vec<(EndpointId, EndpointId)> = Vec::new();
+    if read.has_table(MAIL.name()) && read.has_table(CURSOR.name()) {
+        let mail = read.open_table(MAIL);
+        let cursor = read.open_table(CURSOR);
+        let first_message = |host: EndpointId| -> Option<Message> {
+            mail.range((host.0, 0)..=(host.0, u64::MAX))
+                .next()
+                .map(|(_, msg)| msg.value().into_owned())
+        };
+        let attached_first: Vec<(EndpointId, Message)> = attached
+            .iter()
+            .copied()
+            .filter_map(|id| Some((id, first_message(id)?)))
+            .collect();
+        let unattached: Vec<EndpointId> = cursor
+            .iter()
+            .map(|(host, _)| EndpointId(host.value()))
+            .filter(|id| !attached.contains(id))
+            .collect();
+        for old_id in unattached {
+            let Some(old_msg) = first_message(old_id) else {
+                continue;
+            };
+            if let Some((new_id, _)) = attached_first
+                .iter()
+                .find(|(new_id, new_msg)| *new_id != old_id && same_first_message(&old_msg, new_msg))
+            {
+                to_migrate.push((old_id, *new_id));
+            }
+        }
+        // If an earlier run persisted the alias before finishing table cleanup,
+        // finish migrating any leftover rows for `old_id`.
+        let outbox = read.has_table(OUTBOX.name()).then(|| read.open_table(OUTBOX));
+        for &(old_id, new_id) in &persisted {
+            if to_migrate.iter().any(|(o, _)| *o == old_id) {
+                continue;
+            }
+            let has_cursor = cursor.get(old_id.0).is_some();
+            let has_outbox = outbox.as_ref().is_some_and(|table| {
+                table
+                    .range((old_id.0, 0)..=(old_id.0, u64::MAX))
+                    .next()
+                    .is_some()
+            });
+            if has_cursor || has_outbox {
+                to_migrate.push((old_id, new_id));
+            }
+        }
+    }
+    drop(read);
+
+    if !to_migrate.is_empty()
+        && let Ok(runtime) = tokio::runtime::Builder::new_current_thread().build()
+    {
+        runtime.block_on(async {
+            let mut write = db.write().await;
+            open_or_rebuild(&mut write, MAIL);
+            open_or_rebuild(&mut write, FACTS);
+            open_or_rebuild(&mut write, JOINS);
+            open_or_rebuild(&mut write, LABELS);
+            open_or_rebuild(&mut write, WRITTEN);
+            open_or_rebuild(&mut write, CURSOR);
+            write.open_table(OUTBOX);
+            write.open_table(DRAFTS);
+            write.open_table(UNSENT);
+            open_or_rebuild(&mut write, RUNTIMES);
+            write.open_table(LEGACY_HOSTS);
+            for &(old_id, new_id) in &to_migrate {
+                apply_migrate_host(&mut write, old_id.0, new_id.0);
+                rho_dealer::address::register_host_alias(&old_id.to_string(), &new_id.to_string());
+            }
+            write.commit();
+        });
+    }
+    to_migrate
+}
+
+fn clear_host_tables(transaction: &mut rho_db::WriteTxn, host: Host) {
+    let mut table = transaction.open_table(MAIL);
+    let held: Vec<u64> = table
+        .range((host, 0)..=(host, u64::MAX))
+        .map(|(key, _)| key.value().1)
+        .collect();
+    for id in held {
+        table.remove((host, id));
+    }
+    drop(table);
+    let mut table = transaction.open_table(FACTS);
+    let held: Vec<u64> = table
+        .range((host, 0)..=(host, u64::MAX))
+        .map(|(key, _)| key.value().1)
+        .collect();
+    for id in held {
+        table.remove((host, id));
+    }
+    drop(table);
+    let mut table = transaction.open_table(JOINS);
+    let held: Vec<AgentId> = table
+        .range((host, AgentId::MIN)..=(host, AgentId::MAX))
+        .map(|(key, _)| key.value().1)
+        .collect();
+    for agent in held {
+        table.remove((host, agent));
+    }
+    drop(table);
+    let mut table = transaction.open_table(LABELS);
+    let held: Vec<String> = table
+        .range((host, "")..)
+        .take_while(|(key, _)| key.value().0 == host)
+        .map(|(key, _)| key.value().1.to_owned())
+        .collect();
+    for name in held {
+        table.remove((host, name.as_str()));
+    }
+    drop(table);
+    let mut table = transaction.open_table(WRITTEN);
+    let held: Vec<(u64, u64)> = table
+        .range((host, 0, 0)..=(host, u64::MAX, u64::MAX))
+        .map(|(key, _)| {
+            let (_, message, version) = key.value();
+            (message, version)
+        })
+        .collect();
+    for (message, version) in held {
+        table.remove((host, message, version));
+    }
+    drop(table);
+    transaction.open_table(CURSOR).remove(host);
+    transaction.open_table(RUNTIMES).remove(host);
+}
+
+fn apply_migrate_host(transaction: &mut rho_db::WriteTxn, old: Host, new: Host) {
+    if old == new {
+        return;
+    }
+    transaction.open_table(LEGACY_HOSTS).insert(old, new);
+    {
+        let mut outbox = transaction.open_table(OUTBOX);
+        let moved: Vec<(u64, Outgoing)> = outbox
+            .range((old, 0)..=(old, u64::MAX))
+            .map(|(key, value)| (key.value().1, value.value().into_owned()))
+            .collect();
+        for (id, outgoing) in moved {
+            outbox.remove((old, id));
+            if outbox.get((new, id)).is_none() {
+                outbox.insert((new, id), SenValue::borrowed(&outgoing));
+            }
+        }
+    }
+    {
+        let old_prefix = format!("{}:{}/", ThreadId::KIND, EndpointId(old));
+        let new_prefix = format!("{}:{}/", ThreadId::KIND, EndpointId(new));
+        let mut drafts = transaction.open_table(DRAFTS);
+        let moved: Vec<(String, String, DraftRow)> = drafts
+            .iter()
+            .filter_map(|(key, value)| {
+                let old_key = key.value();
+                let suffix = old_key.strip_prefix(&old_prefix)?;
+                Some((
+                    old_key.to_owned(),
+                    format!("{new_prefix}{suffix}"),
+                    value.value().into_owned(),
+                ))
+            })
+            .collect();
+        for (old_key, new_key, row) in moved {
+            drafts.remove(old_key.as_str());
+            if drafts.get(new_key.as_str()).is_none() {
+                drafts.insert(new_key.as_str(), SenValue::Owned(row));
+            }
+        }
+    }
+    {
+        let old_ep = EndpointId(old);
+        let new_ep = EndpointId(new);
+        let mut unsent = transaction.open_table(UNSENT);
+        let moved: Vec<(u64, UnsentRow)> = unsent
+            .iter()
+            .filter_map(|(key, value)| {
+                let mut row = value.value().into_owned();
+                let mut changed = false;
+                if let Some((host, _)) = &mut row.origin
+                    && *host == old_ep
+                {
+                    *host = new_ep;
+                    changed = true;
+                }
+                if let Some((host, _)) = &mut row.under
+                    && *host == old_ep
+                {
+                    *host = new_ep;
+                    changed = true;
+                }
+                if row.sending == Some(old_ep) {
+                    row.sending = Some(new_ep);
+                    changed = true;
+                }
+                changed.then_some((key.value(), row))
+            })
+            .collect();
+        for (id, row) in moved {
+            unsent.insert(id, SenValue::Owned(row));
+        }
+    }
+    clear_host_tables(transaction, old);
 }
 
 impl Cache {
@@ -832,6 +1080,10 @@ impl Cache {
 
     pub fn reset(&self, host: EndpointId) {
         self.send(Write::Reset(host.0));
+    }
+
+    pub fn migrate_host(&self, old: EndpointId, new: EndpointId) {
+        self.send(Write::MigrateHost(old.0, new.0));
     }
 
     /// Writes what was folded away from the cache, in order.
@@ -989,56 +1241,10 @@ fn apply(
             cursor.insert(host, held.max(through.0));
         }
         Write::Reset(host) => {
-            let mut table = transaction.open_table(MAIL);
-            let held: Vec<u64> = table
-                .range((host, 0)..=(host, u64::MAX))
-                .map(|(key, _)| key.value().1)
-                .collect();
-            for id in held {
-                table.remove((host, id));
-            }
-            drop(table);
-            let mut table = transaction.open_table(FACTS);
-            let held: Vec<u64> = table
-                .range((host, 0)..=(host, u64::MAX))
-                .map(|(key, _)| key.value().1)
-                .collect();
-            for id in held {
-                table.remove((host, id));
-            }
-            drop(table);
-            let mut table = transaction.open_table(JOINS);
-            let held: Vec<AgentId> = table
-                .range((host, AgentId::MIN)..=(host, AgentId::MAX))
-                .map(|(key, _)| key.value().1)
-                .collect();
-            for agent in held {
-                table.remove((host, agent));
-            }
-            drop(table);
-            let mut table = transaction.open_table(LABELS);
-            let held: Vec<String> = table
-                .range((host, "")..)
-                .take_while(|(key, _)| key.value().0 == host)
-                .map(|(key, _)| key.value().1.to_owned())
-                .collect();
-            for name in held {
-                table.remove((host, name.as_str()));
-            }
-            drop(table);
-            let mut table = transaction.open_table(WRITTEN);
-            let held: Vec<(u64, u64)> = table
-                .range((host, 0, 0)..=(host, u64::MAX, u64::MAX))
-                .map(|(key, _)| {
-                    let (_, message, version) = key.value();
-                    (message, version)
-                })
-                .collect();
-            for (message, version) in held {
-                table.remove((host, message, version));
-            }
-            drop(table);
-            transaction.open_table(CURSOR).remove(host);
+            clear_host_tables(transaction, host);
+        }
+        Write::MigrateHost(old, new) => {
+            apply_migrate_host(transaction, old, new);
         }
         Write::Outbox(host, Kept::Put(id, outgoing)) => {
             transaction
@@ -2163,5 +2369,101 @@ mod tests {
             .keys()
             .map(|&(message, version)| (message, Some(version)))
             .collect()
+    }
+
+    #[test]
+    fn migrate_legacy_hosts_matches_first_message_and_moves_outbox_drafts_and_unsent() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = RhoDb::open(dir.path().join("client.redb"));
+        let old = EndpointId([0x11; 32]);
+        let new = EndpointId([0x22; 32]);
+
+        let first = ChatRecord {
+            seq: ChatSeq(1),
+            at: UnixMs(1_700_000_000_000),
+            event: ChatEvent::Posted {
+                parent: None,
+                retry_of: None,
+                thread_reply: None,
+                from: Address::User,
+                voice: Voice::Message,
+                content: vec![ContentPart::Text {
+                    text: "hello world".into(),
+                }],
+            },
+        };
+        let cache = Cache::open_on(db.clone()).unwrap();
+        let mut old_chat = HostChat::default();
+        cache.fold(old, &mut old_chat, std::slice::from_ref(&first));
+        let mut new_chat = HostChat::default();
+        cache.fold(new, &mut new_chat, std::slice::from_ref(&first));
+
+        let queued = Outgoing {
+            at: UnixMs(1_700_000_001_000),
+            labels: Vec::new(),
+            content: vec![ContentPart::Text {
+                text: "stuck reply".into(),
+            }],
+            delivery: crate::outbox::Delivery::Mail {
+                parent: MessageId(ChatSeq(1)),
+                settles: None,
+            },
+            state: crate::outbox::OutgoingState::Queued,
+        };
+        cache.write_outbox(old, Kept::Put(42, queued));
+        let old_thread = ThreadId {
+            host: old,
+            message: MessageId(ChatSeq(1)),
+        };
+        let new_thread = ThreadId {
+            host: new,
+            message: MessageId(ChatSeq(1)),
+        };
+        cache.write_draft(
+            &old_thread.address(),
+            Draft {
+                text: "unsent draft".into(),
+                ..Draft::default()
+            },
+        );
+        cache.write_unsent(
+            UnsentId(9),
+            Some(Unsent {
+                at: UnixMs(1_700_000_002_000),
+                draft: Draft {
+                    text: "new thread".into(),
+                    ..Draft::default()
+                },
+                origin: Some(old_thread),
+                under: Some(old_thread),
+                state: UnsentState::Sending(old),
+                reply: Draft::default(),
+            }),
+        );
+        cache.flush();
+        drop(cache);
+
+        let migrated = migrate_legacy_hosts(&db, &[new]);
+        assert_eq!(migrated, vec![(old, new)]);
+
+        // Address::parse now rewrites old host addresses to new.
+        assert_eq!(
+            rho_dealer::Address::parse(&old_thread.address().to_string()),
+            Some(new_thread.address())
+        );
+
+        let cache = Cache::open_on(db.clone()).unwrap();
+        let loaded = cache.load();
+        assert_eq!(loaded.cursors, vec![(new, ChatSeq(1))]);
+        assert_eq!(loaded.outbox.len(), 1);
+        assert_eq!(loaded.outbox[0].0, new);
+        assert_eq!(loaded.outbox[0].1, 42);
+        assert_eq!(loaded.drafts.len(), 1);
+        assert_eq!(loaded.drafts[0].0, new_thread);
+        assert_eq!(loaded.drafts[0].1.text, "unsent draft");
+        assert_eq!(loaded.unsent.len(), 1);
+        assert_eq!(loaded.unsent[0].1.origin, Some(new_thread));
+        assert_eq!(loaded.unsent[0].1.under, Some(new_thread));
+        assert_eq!(loaded.unsent[0].1.state, UnsentState::Sending(new));
     }
 }

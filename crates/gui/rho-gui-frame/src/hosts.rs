@@ -49,10 +49,9 @@ pub(crate) static LIST_HOSTS: Spelling = Spelling {
     argument: None,
 };
 
-/// What attaching a host asks: the name and the way to reach it, on one
-/// line, in the form the line takes.
-const ATTACH_QUESTION: &str = "attach host · name=local (this machine), \
-     name=iroh:<endpoint>[.<route>]@<ssh host> (ssh), or name=iroh:<endpoint>[.<route>] (security key):";
+/// What attaching a host asks: kept short so the prompt line leaves room to
+/// type or paste a full `name=iroh:<endpoint>.<route>` target.
+const ATTACH_QUESTION: &str = "attach host:";
 
 /// The commands about the hosts this window is attached to.
 pub(crate) fn commands(frame: Frame) -> Vec<Command> {

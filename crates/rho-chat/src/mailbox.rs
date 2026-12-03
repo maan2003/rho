@@ -74,6 +74,9 @@ pub struct Mailbox {
     /// The label names two held hosts share, as [`Self::label_names`]
     /// last read them.
     names: RefCell<NamesRead>,
+    /// Legacy host endpoints migrated live when a newly attached host matched
+    /// an unattached pre-PQ host's first message.
+    migrated_hosts: Vec<(EndpointId, EndpointId)>,
 }
 
 /// [`LabelNames`] and the head of each log they were read from: read
@@ -533,6 +536,7 @@ impl Mailbox {
             events,
             claimed: RefCell::default(),
             names: RefCell::default(),
+            migrated_hosts: Vec::new(),
         };
         Ok((mailbox, unread))
     }
@@ -631,7 +635,9 @@ impl Mailbox {
                 if let Some(last) = records.last() {
                     self.cursors.advance(endpoint, last.seq);
                 }
+                let migrated = self.maybe_migrate_legacy_host(endpoint);
                 self.finish_posted(endpoint)
+                    .or_else(|| migrated.then(|| self.next_delivery(endpoint)).flatten())
             }
             MailEvent::Work { host, threads } => {
                 let endpoint = self.endpoint_of(host)?;
@@ -646,6 +652,77 @@ impl Mailbox {
                 None
             }
         }
+    }
+
+    /// Any pre-PQ -> ML-DSA-65 host endpoint migrations discovered live while
+    /// folding records, for the window to reload its ledger marks.
+    pub fn take_migrated_hosts(&mut self) -> Vec<(EndpointId, EndpointId)> {
+        std::mem::take(&mut self.migrated_hosts)
+    }
+
+    fn maybe_migrate_legacy_host(&mut self, endpoint: EndpointId) -> bool {
+        if self.logs.len() <= 1 {
+            return false;
+        }
+        let Some(first) = self.logs.get(&endpoint).and_then(|chat| chat.messages().next()) else {
+            return false;
+        };
+        let matching: Vec<EndpointId> = self
+            .logs
+            .iter()
+            .filter_map(|(&other, chat)| {
+                if other == endpoint || self.host_of(other).is_some() {
+                    return None;
+                }
+                let other_first = chat.messages().next()?;
+                crate::cache::same_first_message(other_first, first).then_some(other)
+            })
+            .collect();
+        if matching.is_empty() {
+            return false;
+        }
+        for old in matching {
+            self.logs.remove(&old);
+            self.cursors.reset(old);
+            self.runtimes.remove(&old);
+            self.outbox.migrate_host(old, endpoint);
+            let moved_drafts: Vec<(ThreadId, Draft)> = self
+                .drafts
+                .keys()
+                .filter(|thread| thread.host == old)
+                .copied()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|thread| Some((thread, self.drafts.remove(&thread)?)))
+                .collect();
+            for (thread, draft) in moved_drafts {
+                self.drafts
+                    .entry(ThreadId {
+                        host: endpoint,
+                        message: thread.message,
+                    })
+                    .or_insert(draft);
+            }
+            for unsent in self.unsent.values_mut() {
+                if let Some(origin) = &mut unsent.origin
+                    && origin.host == old
+                {
+                    origin.host = endpoint;
+                }
+                if let Some(under) = &mut unsent.under
+                    && under.host == old
+                {
+                    under.host = endpoint;
+                }
+                if unsent.state == UnsentState::Sending(old) {
+                    unsent.state = UnsentState::Sending(endpoint);
+                }
+            }
+            rho_dealer::address::register_host_alias(&old.to_string(), &endpoint.to_string());
+            self.cache.migrate_host(old, endpoint);
+            self.migrated_hosts.push((old, endpoint));
+        }
+        true
     }
 
     /// Lets a detached host's mail go: its log, and how far it was read,

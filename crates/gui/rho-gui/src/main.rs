@@ -190,6 +190,12 @@ fn run() -> Result<()> {
     // everything that keeps a cache is handed it now. A second rho stops
     // at the door rather than running on with none of its own state.
     let db = rho_db::client::open_shared(&state_dir).context("open the client database")?;
+    let hosts = host_specs(&args, &db)?;
+    // Temporary client-side migration: map any pre-PQ Ed25519 host id whose
+    // cached mail log shares its first message with an attached ML-DSA-65 host,
+    // before the ledger and mail cache open so marks, recent places, drafts,
+    // and queued outbox messages all follow the new host id.
+    rho_gui_chat::migrate_legacy_hosts(&db, &hosts);
     // The ledger is read on a thread of its own while the window is made,
     // and the mail thread claims with a copy of its marks, which the desk's
     // rank reads whole on its own thread.
@@ -226,7 +232,6 @@ fn run() -> Result<()> {
         tracing::warn!(%error, "the agent mirror is unavailable; this session starts from the agent host");
     }
     rho_agents_client::cache::set_state_dir(state_dir);
-    let hosts = host_specs(&args, &db)?;
     rho_agent_hosts::saved::save(&db, &hosts);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
