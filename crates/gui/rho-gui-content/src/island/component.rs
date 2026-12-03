@@ -195,6 +195,12 @@ impl IslandHandle {
         }
     }
 
+    /// Whether the island's element is in the window yet. Reading it
+    /// follows it.
+    pub fn mounted(&self) -> bool {
+        self.mounted.read().is_some()
+    }
+
     /// The keys go to the island: its element takes the window's focus,
     /// and the island's own focus gets what is typed.
     pub fn take_keys(&self) {

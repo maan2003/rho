@@ -644,3 +644,28 @@ fn an_island_that_fills_a_box_scrolls_itself() {
     assert_eq!(sideways.targets[0].rect.y, 50.0);
     assert_eq!(sideways.targets[1].rect.x, first.x - 300.0);
 }
+
+#[test]
+fn a_smooth_scroll_moves_on_over_frames_until_it_arrives() {
+    // A scroller of 40 buttons in 20 px rows; a timer asks for a smooth
+    // scroll to 300 px. Nothing else happens, so only the frames the scroll
+    // asks for can bring it there: several of them, each further down.
+    let (_control, mut updates) = start(
+        r#"document.body.innerHTML = `
+          <div id="box" style="height: 200px; overflow-y: auto; line-height: 20px">
+            ${Array.from({ length: 40 }, (_, i) => `<button style="display: block">b${i}</button>`).join("")}
+          </div>`;
+          setTimeout(() => document.getElementById("box").scrollTo({ top: 300, behavior: "smooth" }), 50);"#,
+    );
+    let first = next_frame(&mut updates).targets[0].rect.y;
+    let mut seen = Vec::new();
+    while seen.last() != Some(&(first - 300.0)) {
+        let y = next_frame(&mut updates).targets[0].rect.y;
+        assert!(
+            seen.last().is_none_or(|&last| y <= last),
+            "{seen:?} then {y}"
+        );
+        seen.push(y);
+    }
+    assert!(seen.len() > 2, "it moved in steps, not at once: {seen:?}");
+}

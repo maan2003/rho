@@ -109,11 +109,12 @@ sees: the page filling its pane as a web page fills a window, in the thread's co
 does:
 - slide to it with `alt-l` and back with `alt-h`, as to a thread's terminals and desktops
 - scroll it with the wheel or trackpad, down and sideways: every swipe over the canvas is the page's, so it never slides the strip; only `alt-h`/`alt-l` leave it (2026-12-03, the user: "all scrolling should be internal")
+- type to it: while it is in view, every key the frame leaves in `NOR` (all but `space`, `:`, `q`, tab and `ctrl-j`) is the page's, and the page says what each does, such as a column or a spread on with `l` or `J` (2026-12-03, the user: "horizontal scrolling should work as keyboard")
 - run as a mock runs: sandboxed, nothing loaded but its agent's images by path, stopped after two busy seconds
 todo:
 - side by side · 2026-12-03 · the user's own per-thread choice to show the canvas and the chat together, the chat a column on the right, remembered on every device
 - talking back · 2026-12-03 · what a canvas sends with `rho.send` reaches no one yet
-- reading keys · 2026-12-03 · `j`/`k`, `h`/`l` columns, selection and yank on the canvas's text, and commands the agent adds to rho's transient
+- reading keys · 2026-12-03 · selection and yank on the canvas's text, and commands the agent adds to rho's transient
 rejected:
 - the agent choosing the layout (`chat`, `side-by-side`, `swipe`) · 2026-12-03 · the user decides how a thread is laid out; the agent only says what is in it
 - an agent laying out the whole thread with rho's chat as a frame in it · 2026-12-03 · a fixed set of layouts keeps the chat whole and rho's, and works on a narrow window by construction

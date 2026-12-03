@@ -5,14 +5,15 @@
 //! window and scrolls itself, so a page can lay itself out in the pane's
 //! height, such as a strip of columns scrolled sideways. Its source lives
 //! on the host, which serves the latest by thread; the log names each
-//! version ([`rho_chat::ThreadCanvas`]).
+//! version ([`rho_chat::ThreadCanvas`]). While it is in view, the keys
+//! the frame passes on in `NOR` go to the page.
 
 use dioxus_native::prelude::*;
 use rho_chat::ThreadId;
 use rho_chat::protocol::{CanvasOf, CanvasSource};
 use rho_dealer::{Address, Addressed};
 use rho_gui_content::{AgentMessage, Island, MessageImages, MockBlock, use_island};
-use rho_gui_frame::{Behaviour, ScreenProps, use_screen, use_shown_memo};
+use rho_gui_frame::{Behaviour, Keyed, ScreenProps, use_screen, use_shown_effect, use_shown_memo};
 
 use crate::use_mailbox;
 
@@ -43,8 +44,9 @@ impl Addressed for CanvasId {
 #[allow(non_snake_case)]
 pub fn CanvasScreen(ScreenProps { address }: ScreenProps) -> Element {
     let id = CanvasId::from_address(&address).expect("the system opens only canvas addresses here");
-    // The page scrolls itself, sideways too.
-    use_screen(|| Behaviour::new().keeps_wheel());
+    // The page scrolls itself, sideways too, and reads the keys the
+    // frame passes on in `NOR`, as a page in a browser reads them.
+    use_screen(|| Behaviour::new().keeps_wheel().keys(|_, _| Keyed::Passed));
     let mailbox = use_mailbox();
     // The version the log names now; hidden, it waits.
     let named = use_shown_memo(move || {
@@ -113,6 +115,13 @@ pub fn CanvasScreen(ScreenProps { address }: ScreenProps) -> Element {
 #[component]
 fn LiveCanvas(block: MockBlock) -> Element {
     let island = use_island(move || block.clone(), || None);
+    // While the canvas is in view its element holds the window's focus, so
+    // the keys the screen passes reach the page.
+    use_shown_effect(move || {
+        if island.mounted() {
+            island.take_keys();
+        }
+    });
     rsx! { Island { island, fills: true } }
 }
 

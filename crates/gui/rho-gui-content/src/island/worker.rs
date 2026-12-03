@@ -411,6 +411,10 @@ struct Worker {
     talk: Talk,
     updates: Updates,
     busy: Arc<Busy>,
+    /// When the document wants drawing again though no job changes it, as
+    /// the window's shell would draw it: soon while something moves, such as
+    /// a smooth scroll, or when a strip of columns settles.
+    next_frame: Option<Instant>,
 }
 
 /// What the island says when its worker failed.
@@ -485,13 +489,19 @@ fn run(
         talk: Talk::new(Instant::now()),
         updates,
         busy,
+        next_frame: None,
     };
     if !worker.finish_job() {
         return;
     }
 
     loop {
-        let timer = worker.document.next_timer_deadline();
+        let timer = worker
+            .document
+            .next_timer_deadline()
+            .into_iter()
+            .chain(worker.next_frame)
+            .min();
         let request = match timer.into_iter().chain(worker.talk.due()).min() {
             Some(deadline) => {
                 // On native targets the engine's clock is `std::time`'s.
@@ -529,6 +539,9 @@ fn run(
         }
     }
 }
+
+/// How long the worker waits between frames while something moves.
+const FRAME: Duration = Duration::from_millis(16);
 
 impl Worker {
     fn handle(&mut self, request: Request) {
@@ -605,6 +618,10 @@ impl Worker {
                 0,
                 0,
             );
+            self.next_frame = match doc.is_animating() {
+                true => Some(Instant::now() + FRAME),
+                false => doc.wakes_at(),
+            };
             (Arc::new(scene), height)
         };
         self.targets = island_targets(&mut self.document);

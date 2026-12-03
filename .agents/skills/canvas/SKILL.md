@@ -34,26 +34,28 @@ For a paper or report, write Typst and compile it to HTML with the Typst that `r
 - Embed the body as a JSON string literal: `const HTML = <json>; export default () => <div dangerouslySetInnerHTML={{ __html: HTML }} />;`
 - Cap wide display equations: `.doc svg { max-width: 100%; height: auto; }` on the block ones.
 - Typst writes `oklab(...)` fills for cetz and fletcher colours and gradients; the SVG reader drops them with an error. Convert them to `#rrggbb` in the HTML before you embed it.
-- Figures drawn in cetz or fletcher go through `html.frame` as the math does, so they come out as SVG in the thread's colours. Guard `set page` with `context if target() != "html"` so the same file also compiles to a PDF.
+- Figures drawn in cetz or fletcher go through `html.frame` as the math does, so they come out as SVG in the thread's colours. Pad them (`html.frame(pad(4pt, body))`): the SVG is clipped to its frame, and a label set to its cap height and baseline loses its descenders at the edge. Guard `set page` with `context if target() != "html"` so the same file also compiles to a PDF.
 
-## A long text: a strip of columns
+## A long text: a magazine of columns
 
-A long text reads best as a strip of columns as tall as the pane, scrolled sideways. rho's multicol extensions do it: give each run of text a box like this, and keep headings, figures and wide tables between the boxes, full width.
+A long text reads best as one flow of columns as tall as the pane, read sideways a spread at a time, with no scrolling down. Make the page one multicol box of the pane's height; its content overflows into columns to the right:
 
 ```css
-.strip {
-  max-height: calc(100vh - 2em);
-  overflow-x: auto; overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  column-width: 30em; column-gap: 40px;
-  --rho-column-strip: 0.75;   /* a short run stays one block; a long one becomes columns */
-  --rho-column-snap: 0.25;    /* settle on a column's edge after a swipe */
-  --rho-column-overhang: 1.4; /* an image may hang 1.4 columns wide */
-  --rho-column-pips: 14px 3px 5px 9px;
+html, body { margin: 0; height: 100%; overflow: hidden; }
+.mag {
+  box-sizing: border-box; height: 100vh; padding: 1.6em 48px 2.4em;
+  column-width: 26em; column-gap: 56px; column-fill: auto;
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+  --rho-column-snap: 0.5;               /* settle on a column's edge after a swipe */
+  --rho-column-pips: 14px 3px 5px 9px;  /* where you are, under the columns */
 }
+.span { column-span: all; }
 ```
 
-The page then scrolls down from one strip to the next, and each strip sideways under the pointer.
+- A `column-span: all` child goes across the columns that fit the pane, at the top of the spread it falls in: use it for the title and for wide figures and tables, not for section headings, which it would lift above the text before them. Only a direct child of `.mag` spans.
+- Size a spanning figure to the spread, such as `width: min(calc(100vw - 96px), calc((100vh - 10em) * aspect))` with its height from its aspect, or put a tall one beside its caption in a grid. One taller than about half the pane reads better given the whole spread (`height: calc(100vh - 4em)`, centred), as a strip of a few lines under it does not.
+- Keys and the wheel are the page's. Listen on `window` (a `keydown` listener on `document` does not fire here), move with `el.scrollTo({ left, behavior: 'smooth' })` by a column (`l`/`h`) or a spread (`J`/`K`), and turn a wheel that only goes down into sideways: `el.scrollLeft -= e.deltaY` (a wheel's delta is negative going down).
+- Set the body in the thread's font and the figures too (`set text(font: "Rho Font")`, compiled with `--font-path` at rho's `crates/gui/rho-gui/assets/fonts/rho-font`), and keep `Rho Font` text ragged-right: justified, its fixed widths leave rivers.
 
 ## A big page: apply it in chunks
 
