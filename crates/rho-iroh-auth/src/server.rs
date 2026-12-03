@@ -7,6 +7,7 @@ use iroh::endpoint::{Connection, WeakConnectionHandle};
 use redb::{TableDefinition, TypeName};
 use redb_derive::Value;
 use rho_db::RhoDb;
+use subtle::{Choice, ConditionallySelectable as _, ConstantTimeEq as _};
 
 use crate::shared::{EnrollmentCode, PairingKey, enrollment_code};
 
@@ -92,35 +93,52 @@ const MAX_PAIRING_KEYS: usize = 64;
 /// Pairing keys not yet spent, until they expire.
 #[derive(Debug, Default)]
 struct PairingKeys {
-    live: HashMap<PairingKey, Instant>,
+    live: Vec<(PairingKey, Instant)>,
 }
 
 impl PairingKeys {
     fn mint(&mut self) -> PairingKey {
         self.prune();
         if self.live.len() >= MAX_PAIRING_KEYS
-            && let Some(oldest) = self
+            && let Some(oldest_idx) = self
                 .live
                 .iter()
-                .min_by_key(|(_, expires_at)| **expires_at)
-                .map(|(key, _)| *key)
+                .enumerate()
+                .min_by_key(|(_, (_, expires_at))| *expires_at)
+                .map(|(index, _)| index)
         {
-            self.live.remove(&oldest);
+            self.live.swap_remove(oldest_idx);
         }
         let key = PairingKey::generate();
-        self.live.insert(key, Instant::now() + PAIRING_TTL);
+        self.live.push((key, Instant::now() + PAIRING_TTL));
         key
     }
 
     /// Whether `key` was live; it is not any more.
+    ///
+    /// Always scans every live key in constant time without early exit so
+    /// neither key contents nor table position leak via timing.
     fn spend(&mut self, key: &PairingKey) -> bool {
         self.prune();
-        self.live.remove(key).is_some()
+        let mut matched_idx = 0u64;
+        let mut found = Choice::from(0u8);
+        for (index, (live_key, _)) in self.live.iter().enumerate() {
+            let eq = live_key.ct_eq(key);
+            let index = index as u64;
+            matched_idx = u64::conditional_select(&matched_idx, &index, eq);
+            found |= eq;
+        }
+        if bool::from(found) {
+            self.live.swap_remove(matched_idx as usize);
+            true
+        } else {
+            false
+        }
     }
 
     fn prune(&mut self) {
         let now = Instant::now();
-        self.live.retain(|_, expires_at| *expires_at > now);
+        self.live.retain(|(_, expires_at)| *expires_at > now);
     }
 }
 
@@ -785,5 +803,28 @@ mod tests {
         }
         assert_eq!(pending.active.len(), 1);
         assert_eq!(pending.recent.len(), MAX_RECENT_ENROLLMENT_CODES);
+    }
+
+    #[test]
+    fn pairing_keys_spend_once_evict_oldest_and_reject_unknown() {
+        let mut keys = PairingKeys::default();
+        let first = keys.mint();
+        let second = keys.mint();
+        let bogus = PairingKey::from_bytes([0x42; 32]);
+
+        assert!(!keys.spend(&bogus));
+        assert!(keys.spend(&first));
+        assert!(!keys.spend(&first), "pairing key must be single-use");
+        assert!(keys.spend(&second));
+        assert!(!keys.spend(&second));
+
+        // Fill past MAX_PAIRING_KEYS and verify the oldest entry is evicted.
+        let mut minted = Vec::with_capacity(MAX_PAIRING_KEYS + 1);
+        for _ in 0..=MAX_PAIRING_KEYS {
+            minted.push(keys.mint());
+        }
+        assert_eq!(keys.live.len(), MAX_PAIRING_KEYS);
+        assert!(!keys.spend(&minted[0]), "oldest key should be evicted");
+        assert!(keys.spend(&minted[MAX_PAIRING_KEYS]));
     }
 }

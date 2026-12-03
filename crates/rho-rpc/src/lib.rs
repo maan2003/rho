@@ -1130,6 +1130,42 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[test]
+    fn ml_dsa_65_spki_validator_accepts_canonical_and_rejects_malformed() {
+        let key = iroh::SecretKey::from_bytes(&[11; 32]);
+        let spki = key.spki();
+        assert_eq!(spki.len(), iroh::tls::ML_DSA_65_SPKI_LEN);
+        assert!(iroh::tls::validate_ml_dsa_65_spki(spki).is_ok());
+
+        let mut truncated = spki.to_vec();
+        truncated.pop();
+
+        let mut trailing = spki.to_vec();
+        trailing.push(0x00);
+
+        let mut bad_unused_bits = spki.to_vec();
+        bad_unused_bits[21] = 0x01;
+
+        let mut wrong_oid = spki.to_vec();
+        wrong_oid[16] = 0x13; // ML-DSA-87 OID instead of ML-DSA-65
+
+        let ed25519 = rustls::sign::public_key_to_spki(
+            &rustls::pki_types::alg_id::ED25519,
+            [0x55u8; 32],
+        )
+        .as_ref()
+        .to_vec();
+
+        for bad in [vec![], truncated, trailing, bad_unused_bits, wrong_oid, ed25519] {
+            assert!(
+                iroh::tls::validate_ml_dsa_65_spki(&bad).is_err(),
+                "expected SPKI len {} to be rejected",
+                bad.len()
+            );
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
     fn outbound_provider_enforces_tls13_only_and_prefers_x25519mlkem768() {
         let provider = preferred_outbound_crypto_provider();
         assert_eq!(

@@ -2148,7 +2148,7 @@ mod tests {
             biased_rtt_path_selector::BiasedRttPathSelector,
             mapped_addrs::{EndpointIdMappedAddr, MappedAddr},
         },
-        tls::{self, DEFAULT_MAX_TLS_TICKETS, misc::RustlsTokenKey},
+        tls::{self, misc::RustlsTokenKey},
     };
 
     const ALPN: &[u8] = b"n0/test/1";
@@ -2156,11 +2156,7 @@ mod tests {
     fn default_options(rng: &mut impl CryptoRng) -> Options {
         let crypto_provider = default_provider();
         let secret_key = SecretKey::from_bytes(&rng.random());
-        let tls_config = tls::TlsConfig::new(
-            secret_key.clone(),
-            DEFAULT_MAX_TLS_TICKETS,
-            crypto_provider.clone(),
-        );
+        let tls_config = tls::TlsConfig::new(secret_key.clone());
         let static_config = StaticConfig {
             server_config: tls_config.make_server_config(false).unwrap(),
             client_config: tls_config.make_client_config(false).unwrap(),
@@ -2570,11 +2566,7 @@ mod tests {
     #[instrument(name = "ep", skip_all, fields(me = %secret_key.public().fmt_short()))]
     async fn socket_ep(secret_key: SecretKey) -> Result<EndpointInner> {
         let crypto_provider = default_provider();
-        let tls_config = tls::TlsConfig::new(
-            secret_key.clone(),
-            DEFAULT_MAX_TLS_TICKETS,
-            crypto_provider.clone(),
-        );
+        let tls_config = tls::TlsConfig::new(secret_key.clone());
         let keylog = true;
         let static_config = StaticConfig {
             server_config: tls_config.make_server_config(keylog).unwrap(),
@@ -2650,12 +2642,8 @@ mod tests {
         endpoint_id: EndpointId,
         transport_config: Arc<noq::TransportConfig>,
     ) -> Result<noq::Connection> {
-        let mut quic_client_config = tls::TlsConfig::new(
-            ep_secret_key.clone(),
-            DEFAULT_MAX_TLS_TICKETS,
-            default_provider(),
-        )
-        .make_client_config(true)?;
+        let mut quic_client_config = tls::TlsConfig::new(ep_secret_key.clone())
+            .make_client_config(true)?;
         quic_client_config.set_alpn_protocols(vec![ALPN.to_vec()]);
         let mut client_config = noq::ClientConfig::new(Arc::new(quic_client_config));
         client_config.transport_config(transport_config);

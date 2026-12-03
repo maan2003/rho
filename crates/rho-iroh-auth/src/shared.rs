@@ -3,6 +3,7 @@ use std::fmt;
 use iroh::endpoint::Connection;
 use iroh::{EndpointId, RelayId};
 use sha2::{Digest as _, Sha512};
+use subtle::{Choice, ConstantTimeEq};
 
 const ENROLLMENT_CODE_LABEL: &[u8] = b"rho-iroh-auth enrollment code v3";
 const TLS_EXPORTER_LABEL: &[u8] = b"rho-iroh-auth tls exporter v3";
@@ -91,8 +92,22 @@ impl std::error::Error for ParseEnrollmentCodeError {}
 /// A one-time secret that pairs a client with an agent host: whoever
 /// shows it in the auth exchange is trusted, once, within its lifetime.
 /// Printed as 64 hex digits.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 pub struct PairingKey([u8; 32]);
+
+impl ConstantTimeEq for PairingKey {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.0.ct_eq(&other.0)
+    }
+}
+
+impl PartialEq for PairingKey {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.ct_eq(other))
+    }
+}
+
+impl Eq for PairingKey {}
 
 impl PairingKey {
     pub fn generate() -> Self {

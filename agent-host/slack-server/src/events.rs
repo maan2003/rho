@@ -347,6 +347,7 @@ mod tests {
 
     #[tokio::test]
     async fn socket_mode_acknowledges_and_keeps_every_envelope_also_the_bots_own() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let ws = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ws_url = format!("ws://{}/", ws.local_addr().unwrap());
         let http = Router::new().route(
