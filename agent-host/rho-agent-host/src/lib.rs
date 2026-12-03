@@ -1376,6 +1376,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_explicit_runtime_directory_holds_the_runtime_files() {
+        rho_rpc::install_crypto_provider().unwrap();
         let runtime = tempfile::tempdir().unwrap();
         let sockets =
             start_runtime_sockets(Some(runtime.path().join("qa")), PlatformSecrets::default())
@@ -1400,6 +1401,7 @@ mod tests {
 
     #[tokio::test]
     async fn second_host_is_refused_while_first_holds_runtime_lock() {
+        rho_rpc::install_crypto_provider().unwrap();
         let runtime = tempfile::tempdir().unwrap();
         let paths = rho_rpc::protocol::RuntimePaths::new(Some(runtime.path())).unwrap();
         let first =
@@ -1428,6 +1430,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_socket_files_are_removed_and_rebound() {
+        rho_rpc::install_crypto_provider().unwrap();
         let runtime = tempfile::tempdir().unwrap();
         let paths = rho_rpc::protocol::RuntimePaths::new(Some(runtime.path())).unwrap();
         drop(std::os::unix::net::UnixListener::bind(paths.octo_socket()).unwrap());
@@ -1442,6 +1445,7 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_lock_remains_held_after_socket_setup_returns() {
+        rho_rpc::install_crypto_provider().unwrap();
         let runtime = tempfile::tempdir().unwrap();
         let paths = rho_rpc::protocol::RuntimePaths::new(Some(runtime.path())).unwrap();
         let sockets =

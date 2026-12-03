@@ -190,6 +190,7 @@ serde_json_lenient = "0.2"
 serde_yaml = "0.9"
 sha2 = "0.11"
 slack-server = { path = "agent-host/slack-server" }
+subtle = "2.6"
 tempfile = { version = "3", default-features = false }
 tokio = { version = "1", features = [
   "fs",

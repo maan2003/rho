@@ -23,9 +23,7 @@ pub use iroh_relay::tls::CaTlsConfig;
 #[cfg(with_crypto_provider)]
 pub use iroh_relay::tls::default_provider;
 pub use pq::{SecretKey, endpoint_id_from_spki, pq_only_crypto_provider};
-
-/// Maximum amount of TLS tickets setting retained for builder compatibility.
-pub(crate) const DEFAULT_MAX_TLS_TICKETS: usize = 8 * 32;
+pub use verifier::{ML_DSA_65_SPKI_LEN, validate_ml_dsa_65_spki};
 
 /// Configuration for peer-to-peer QUIC/TLS 1.3.
 #[derive(Debug)]
@@ -86,6 +84,15 @@ impl TlsConfig {
         &self,
         keylog: bool,
     ) -> Result<QuicServerConfig, TlsConfigError> {
+        let crypto = self.make_server_rustls_config(keylog)?;
+        let quic = QuicServerConfig::try_from(crypto)?;
+        Ok(quic)
+    }
+
+    fn make_server_rustls_config(
+        &self,
+        keylog: bool,
+    ) -> Result<rustls::ServerConfig, TlsConfigError> {
         let mut crypto = rustls::ServerConfig::builder_with_provider(self.crypto_provider.clone())
             .with_protocol_versions(verifier::PROTOCOL_VERSIONS)?
             .with_client_cert_verifier(self.client_verifier.clone())
@@ -95,10 +102,12 @@ impl TlsConfig {
             crypto.key_log = Arc::new(rustls::KeyLogFile::new());
         }
 
-        // Disable 0-RTT early data.
+        // Disable session resumption and 0-RTT so every connection performs a
+        // fresh X25519MLKEM768 + ML-DSA-65 mutual handshake.
+        crypto.send_tls13_tickets = 0;
+        crypto.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         crypto.max_early_data_size = 0;
-        let quic = QuicServerConfig::try_from(crypto)?;
-        Ok(quic)
+        Ok(crypto)
     }
 }
 
@@ -118,4 +127,20 @@ pub enum TlsConfigError {
         #[error(std_err)]
         source: rustls::Error,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_config_disables_resumption_and_tickets() {
+        let tls = TlsConfig::new(SecretKey::from_bytes(&[9; 32]));
+        let server = tls.make_server_rustls_config(false).unwrap();
+        assert_eq!(server.send_tls13_tickets, 0);
+        assert_eq!(server.max_early_data_size, 0);
+        assert!(!server.session_storage.can_cache());
+        assert!(!server.session_storage.put(vec![1, 2, 3], vec![4, 5, 6]));
+        assert!(server.session_storage.get(&[1, 2, 3]).is_none());
+    }
 }

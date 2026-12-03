@@ -2393,6 +2393,7 @@ mod tests {
 
     #[tokio::test]
     async fn unavailable_methods_and_paths_never_obtain_credentials() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
         let provider: crate::TokenProvider = Arc::new(move || {

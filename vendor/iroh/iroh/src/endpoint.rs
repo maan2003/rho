@@ -80,7 +80,7 @@ use crate::{
         remote_map::PathSelector,
         transports::{RelayConnectionFailure, RelayConnectionState},
     },
-    tls::{self, DEFAULT_MAX_TLS_TICKETS, misc::RustlsTokenKey},
+    tls::{self, misc::RustlsTokenKey},
 };
 
 #[cfg(not(wasm_browser))]
@@ -145,7 +145,6 @@ pub struct Builder {
     #[cfg(not(wasm_browser))]
     dns_resolver: Option<DnsResolver>,
     transports: Vec<TransportConfig>,
-    max_tls_tickets: usize,
     hooks: EndpointHooksList,
     path_selector: Arc<dyn PathSelector>,
     portmapper_config: PortmapperConfig,
@@ -213,7 +212,6 @@ impl Builder {
             ca_tls_config: None,
             #[cfg(not(wasm_browser))]
             dns_resolver: None,
-            max_tls_tickets: DEFAULT_MAX_TLS_TICKETS,
             transports,
             hooks: Default::default(),
             path_selector: Arc::new(BiasedRttPathSelector::default()),
@@ -756,17 +754,6 @@ impl Builder {
     /// filename will result in this file being used to log the TLS pre-master keys.
     pub fn keylog(mut self, keylog: bool) -> Self {
         self.keylog = keylog;
-        self
-    }
-
-    /// Set the maximum number of TLS tickets to cache.
-    ///
-    /// Set this to a larger value if you want to do 0rtt connections to a large
-    /// number of clients.
-    ///
-    /// The default is 256, taking about 150 KiB in memory.
-    pub fn max_tls_tickets(mut self, n: usize) -> Self {
-        self.max_tls_tickets = n;
         self
     }
 
