@@ -466,6 +466,7 @@ mod tests {
     type Written = Arc<Mutex<Vec<(String, String)>>>;
 
     async fn server(grant: bool, notion: &Url) -> (String, Written) {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let written: Written = Arc::default();
         let read = written.clone();
         let write = written.clone();

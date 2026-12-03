@@ -94,6 +94,7 @@ async fn server(grant: bool, google: &Url) -> String {
 /// A server whose grant's refresh token is `refresh_token`, which a test
 /// can replace as `rho google init` does.
 async fn server_with(refresh_token: Option<Arc<Mutex<String>>>, google: &Url) -> String {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let grant = refresh_token.is_some();
     let app = router(
         Arc::new(move |name| match (name, &refresh_token) {

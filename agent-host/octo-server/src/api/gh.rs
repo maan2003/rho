@@ -1089,6 +1089,7 @@ mod tests {
         (url, task)
     }
     fn token_provider() -> crate::TokenProvider {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         Arc::new(|| Ok("host-token-test".into()))
     }
     #[test]

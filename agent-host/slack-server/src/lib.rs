@@ -93,21 +93,6 @@ pub fn router(
     slack_files_url: Url,
     events: Arc<Events>,
 ) -> Router {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-        provider.kx_groups = vec![
-            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
-            rustls::crypto::aws_lc_rs::kx_group::X25519,
-            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
-        ];
-        provider.cipher_suites = vec![
-            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384,
-            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256,
-            rustls::crypto::aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
-        ];
-        let _ = provider.install_default();
-    }
     let state = Arc::new(AppState {
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -332,6 +317,7 @@ mod tests {
     }
 
     async fn server(token: &'static str, slack: Url) -> String {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let app = router(
             Arc::new(move || Ok(token.to_owned())),
             Arc::new(move || Ok(token.to_owned())),
@@ -475,6 +461,7 @@ mod tests {
 
     #[tokio::test]
     async fn rho_events_long_polls_with_query_parameters() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (slack, seen) = fake_slack().await;
         let events = Arc::new(Events::default());
         let app = router(
