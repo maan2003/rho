@@ -12,7 +12,7 @@ use data_encoding::HEXLOWER;
 use n0_error::stack_error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::{EndpointId, PublicKey, RelayUrl};
+use crate::{EndpointId, RelayId, RelayUrl};
 
 /// Network-level addressing information for an iroh endpoint.
 ///
@@ -52,9 +52,13 @@ pub struct EndpointAddr {
 )]
 #[non_exhaustive]
 pub enum TransportAddr {
-    /// A relay server address.
-    #[debug("Relay({_0})")]
-    Relay(RelayUrl),
+    /// A relay server address paired with the peer's Ed25519 relay routing ID.
+    #[debug("Relay({_0}, {})", _1.fmt_short())]
+    Relay(RelayUrl, RelayId),
+    /// An Ed25519 relay routing ID used to discover the peer's home relay via
+    /// n0 DNS/pkarr when the relay URL is not yet known.
+    #[debug("RelayRouting({})", _0.fmt_short())]
+    RelayRouting(RelayId),
     /// An IP based address.
     Ip(SocketAddr),
     /// Custom transport address
@@ -64,7 +68,12 @@ pub enum TransportAddr {
 impl TransportAddr {
     /// Whether this is a transport address via a relay server.
     pub fn is_relay(&self) -> bool {
-        matches!(self, Self::Relay(_))
+        matches!(self, Self::Relay(..))
+    }
+
+    /// Whether this is a relay routing locator for n0 DNS/pkarr lookup.
+    pub fn is_relay_routing(&self) -> bool {
+        matches!(self, Self::RelayRouting(_))
     }
 
     /// Whether this is an IP transport address.
@@ -81,7 +90,8 @@ impl TransportAddr {
 impl fmt::Display for TransportAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Relay(url) => write!(f, "relay:{url}"),
+            Self::Relay(url, relay_id) => write!(f, "relay:{url}#{}", relay_id.fmt_short()),
+            Self::RelayRouting(relay_id) => write!(f, "relay-routing:{}", relay_id.fmt_short()),
             Self::Ip(addr) => write!(f, "ip:{addr}"),
             Self::Custom(addr) => write!(f, "custom:{addr}"),
         }
@@ -93,7 +103,7 @@ impl EndpointAddr {
     ///
     /// This still is usable with e.g. an address lookup service to establish a connection,
     /// depending on the situation.
-    pub fn new(id: PublicKey) -> Self {
+    pub fn new(id: EndpointId) -> Self {
         EndpointAddr {
             id,
             addrs: Default::default(),
@@ -101,16 +111,22 @@ impl EndpointAddr {
     }
 
     /// Creates a new [`EndpointAddr`] from its parts.
-    pub fn from_parts(id: PublicKey, addrs: impl IntoIterator<Item = TransportAddr>) -> Self {
+    pub fn from_parts(id: EndpointId, addrs: impl IntoIterator<Item = TransportAddr>) -> Self {
         Self {
             id,
             addrs: addrs.into_iter().collect(),
         }
     }
 
-    /// Adds a [`RelayUrl`] address.
-    pub fn with_relay_url(mut self, relay_url: RelayUrl) -> Self {
-        self.addrs.insert(TransportAddr::Relay(relay_url));
+    /// Adds a [`RelayUrl`] address paired with the remote's Ed25519 [`RelayId`].
+    pub fn with_relay_url(mut self, relay_url: RelayUrl, relay_id: RelayId) -> Self {
+        self.addrs.insert(TransportAddr::Relay(relay_url, relay_id));
+        self
+    }
+
+    /// Adds an Ed25519 [`RelayId`] routing locator for n0 DNS/pkarr relay discovery.
+    pub fn with_relay_routing(mut self, relay_id: RelayId) -> Self {
+        self.addrs.insert(TransportAddr::RelayRouting(relay_id));
         self
     }
 
@@ -146,7 +162,15 @@ impl EndpointAddr {
     ///  In practice this is expected to be zero or one home relay for all known cases currently.
     pub fn relay_urls(&self) -> impl Iterator<Item = &RelayUrl> {
         self.addrs.iter().filter_map(|addr| match addr {
-            TransportAddr::Relay(url) => Some(url),
+            TransportAddr::Relay(url, _) => Some(url),
+            _ => None,
+        })
+    }
+
+    /// Returns the remote's Ed25519 [`RelayId`], if present on any relay address or routing locator.
+    pub fn relay_id(&self) -> Option<RelayId> {
+        self.addrs.iter().find_map(|addr| match addr {
+            TransportAddr::Relay(_, id) | TransportAddr::RelayRouting(id) => Some(*id),
             _ => None,
         })
     }
@@ -391,7 +415,9 @@ mod tests {
     #[non_exhaustive]
     enum NewAddrType {
         /// Relays
-        Relay(RelayUrl),
+        Relay(RelayUrl, RelayId),
+        /// Relay routing locator
+        RelayRouting(RelayId),
         /// IP based addresses
         Ip(SocketAddr),
         /// New addr type for testing
@@ -400,9 +426,10 @@ mod tests {
 
     #[test]
     fn test_roundtrip_new_addr_type() {
+        let relay_id = crate::RelaySecretKey::from_bytes(&[1; 32]).public();
         let old = vec![
             TransportAddr::Ip("127.0.0.1:9".parse().unwrap()),
-            TransportAddr::Relay("https://example.com".parse().unwrap()),
+            TransportAddr::Relay("https://example.com".parse().unwrap(), relay_id),
         ];
         let old_ser = postcard::to_stdvec(&old).unwrap();
         let old_back: Vec<TransportAddr> = postcard::from_bytes(&old_ser).unwrap();
@@ -410,7 +437,7 @@ mod tests {
 
         let new = vec![
             NewAddrType::Ip("127.0.0.1:9".parse().unwrap()),
-            NewAddrType::Relay("https://example.com".parse().unwrap()),
+            NewAddrType::Relay("https://example.com".parse().unwrap(), relay_id),
             NewAddrType::Cool(4),
         ];
         let new_ser = postcard::to_stdvec(&new).unwrap();
@@ -425,7 +452,7 @@ mod tests {
             old_new_back,
             vec![
                 NewAddrType::Ip("127.0.0.1:9".parse().unwrap()),
-                NewAddrType::Relay("https://example.com".parse().unwrap()),
+                NewAddrType::Relay("https://example.com".parse().unwrap(), relay_id),
             ]
         );
     }
@@ -523,7 +550,7 @@ mod tests {
     /// The same, reached the way an attacker would: an [`EndpointAddr`] from a ticket.
     #[test]
     fn test_endpoint_addr_deserialize_arbitrary_bytes() {
-        let id = PublicKey::from_bytes(&[0; 32]).unwrap();
+        let id = EndpointId::from_bytes(&[0; 32]);
         let addr = EndpointAddr {
             id,
             addrs: [TransportAddr::Custom(CustomAddr::from_parts(

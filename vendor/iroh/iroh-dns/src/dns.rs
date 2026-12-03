@@ -16,7 +16,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use iroh_base::EndpointId;
+use iroh_base::{EndpointId, RelayId};
 use n0_error::{AnyError, StackError, e, stack_error};
 use n0_future::{
     Either, MaybeFuture, Stream, StreamExt,
@@ -1050,24 +1050,27 @@ impl DnsResolver {
         stagger_call(f, delays_ms).await
     }
 
-    /// Looks up endpoint info by [`EndpointId`] and origin domain name.
+    /// Looks up endpoint info by its Ed25519 [`RelayId`] and origin domain name,
+    /// tagging the resolved addresses with the peer's post-quantum [`EndpointId`].
     ///
     /// To lookup endpoints that published their endpoint info to the DNS servers run by n0,
     /// pass [`N0_DNS_ENDPOINT_ORIGIN_PROD`] as `origin`.
-    pub async fn lookup_endpoint_by_id(
+    pub async fn lookup_endpoint_by_relay_id(
         &self,
-        endpoint_id: &EndpointId,
+        endpoint_id: EndpointId,
+        relay_id: &RelayId,
         origin: &str,
     ) -> Result<EndpointInfo, LookupError> {
-        let name = format!("_iroh.{}.{}", endpoint_id.to_z32(), origin);
+        let name = format!("_iroh.{}.{}", relay_id.to_z32(), origin);
         let lookup = self.lookup_txt(name.clone(), DNS_TIMEOUT).await?;
-        let info = EndpointInfo::from_txt_lookup(name, lookup)?;
+        let info = EndpointInfo::from_txt_lookup(endpoint_id, name, lookup)?;
         Ok(info)
     }
 
-    /// Looks up endpoint info by DNS name.
+    /// Looks up endpoint info by DNS name, tagging the resolved addresses with `endpoint_id`.
     pub async fn lookup_endpoint_by_domain_name(
         &self,
+        endpoint_id: EndpointId,
         name: &str,
     ) -> Result<EndpointInfo, LookupError> {
         let name = if name.starts_with("_iroh.") {
@@ -1076,38 +1079,30 @@ impl DnsResolver {
             format!("_iroh.{name}")
         };
         let lookup = self.lookup_txt(name.clone(), DNS_TIMEOUT).await?;
-        let info = EndpointInfo::from_txt_lookup(name, lookup)?;
+        let info = EndpointInfo::from_txt_lookup(endpoint_id, name, lookup)?;
         Ok(info)
     }
 
     /// Looks up endpoint info by DNS name in a staggered fashion.
-    ///
-    /// From the moment this function is called, each lookup is scheduled after the delays in
-    /// `delays_ms` with the first call being done immediately. `[200ms, 300ms]` results in calls
-    /// at T+0ms, T+200ms and T+300ms. The result of the first successful call is returned, or a
-    /// summary of all errors otherwise.
     pub async fn lookup_endpoint_by_domain_name_staggered(
         &self,
+        endpoint_id: EndpointId,
         name: &str,
         delays_ms: &[u64],
     ) -> Result<EndpointInfo, StaggeredError<LookupError>> {
-        let f = || self.lookup_endpoint_by_domain_name(name);
+        let f = || self.lookup_endpoint_by_domain_name(endpoint_id, name);
         stagger_call(f, delays_ms).await
     }
 
-    /// Looks up endpoint info by [`EndpointId`] and origin domain name.
-    ///
-    /// From the moment this function is called, each lookup is scheduled after the delays in
-    /// `delays_ms` with the first call being done immediately. `[200ms, 300ms]` results in calls
-    /// at T+0ms, T+200ms and T+300ms. The result of the first successful call is returned, or a
-    /// summary of all errors otherwise.
-    pub async fn lookup_endpoint_by_id_staggered(
+    /// Looks up endpoint info by [`RelayId`] and origin domain name in a staggered fashion.
+    pub async fn lookup_endpoint_by_relay_id_staggered(
         &self,
-        endpoint_id: &EndpointId,
+        endpoint_id: EndpointId,
+        relay_id: &RelayId,
         origin: &str,
         delays_ms: &[u64],
     ) -> Result<EndpointInfo, StaggeredError<LookupError>> {
-        let f = || self.lookup_endpoint_by_id(endpoint_id, origin);
+        let f = || self.lookup_endpoint_by_relay_id(endpoint_id, relay_id, origin);
         stagger_call(f, delays_ms).await
     }
 }

@@ -4,7 +4,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use dashmap::DashMap;
-use iroh_base::EndpointId;
+use iroh_base::RelayId as EndpointId;
 use n0_future::IterExt;
 use tokio::sync::mpsc::error::TrySendError;
 use tracing::{debug, trace};
@@ -246,7 +246,7 @@ impl Clients {
 mod tests {
     use std::time::Duration;
 
-    use iroh_base::SecretKey;
+    use iroh_base::RelaySecretKey as SecretKey;
     use n0_error::{Result, StdResultExt};
     use n0_future::{Stream, StreamExt};
     use n0_tracing_test::traced_test;

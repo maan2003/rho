@@ -52,15 +52,15 @@ pub fn approve(write: &mut WriteTxn, endpoint: &[u8; 32], name: String) {
     write.open_table(GCCP_HOSTS).insert(endpoint, name);
 }
 
-/// Records the Ed25519 routing locator used to reach the approved PQ host `pq_id`.
-pub fn set_route(write: &mut WriteTxn, pq_id: &[u8; 32], routing_id: &[u8; 32]) {
-    write.open_table(GCCP_ROUTES).insert(pq_id, routing_id);
+/// Records the Ed25519 relay locator used to reach the approved host `endpoint`.
+pub fn set_route(write: &mut WriteTxn, endpoint: &[u8; 32], routing_id: &[u8; 32]) {
+    write.open_table(GCCP_ROUTES).insert(endpoint, routing_id);
 }
 
-/// Looks up the Ed25519 routing locator for an approved PQ host `pq_id`.
-pub fn route(read: &ReadTxn, pq_id: &[u8; 32]) -> Option<[u8; 32]> {
+/// Looks up the Ed25519 relay locator for an approved host `endpoint`.
+pub fn route(read: &ReadTxn, endpoint: &[u8; 32]) -> Option<[u8; 32]> {
     read.open_table(GCCP_ROUTES)
-        .get(pq_id)
+        .get(endpoint)
         .map(|routing| *routing.value())
 }
 

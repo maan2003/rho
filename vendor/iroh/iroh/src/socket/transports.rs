@@ -9,7 +9,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use iroh_base::{CustomAddr, EndpointId, RelayUrl, TransportAddr};
+use iroh_base::{CustomAddr, RelayId, RelayUrl, TransportAddr};
 use iroh_relay::RelayMap;
 use n0_watcher::Watcher;
 use relay::{RelayNetworkChangeSender, RelaySender};
@@ -66,8 +66,8 @@ type CustomTransportsWatcher =
     n0_watcher::Join<Vec<CustomAddr>, n0_watcher::Direct<Vec<CustomAddr>>>;
 /// Combined watcher type for all relay transports
 type RelayTransportsWatcher = n0_watcher::Join<
-    Option<(RelayUrl, EndpointId)>,
-    n0_watcher::Map<n0_watcher::Direct<Option<RelayStatus>>, Option<(RelayUrl, EndpointId)>>,
+    Option<(RelayUrl, RelayId)>,
+    n0_watcher::Map<n0_watcher::Direct<Option<RelayStatus>>, Option<(RelayUrl, RelayId)>>,
 >;
 
 pub(super) type HomeRelayWatcher = n0_watcher::Map<
@@ -590,8 +590,8 @@ impl From<&noq_udp::Transmit<'_>> for OwnedTransmit {
 pub enum Addr {
     /// An IP address, should always be stored in its canonical form.
     Ip(SocketAddr),
-    /// A relay address.
-    Relay(RelayUrl, EndpointId),
+    /// A relay address paired with the peer's Ed25519 relay routing ID.
+    Relay(RelayUrl, RelayId),
     /// A custom transport address.
     Custom(CustomAddr),
 }
@@ -697,8 +697,8 @@ impl From<CustomAddr> for Addr {
     }
 }
 
-impl From<(RelayUrl, EndpointId)> for Addr {
-    fn from(value: (RelayUrl, EndpointId)) -> Self {
+impl From<(RelayUrl, RelayId)> for Addr {
+    fn from(value: (RelayUrl, RelayId)) -> Self {
         Self::Relay(value.0, value.1)
     }
 }
@@ -707,7 +707,7 @@ impl From<Addr> for TransportAddr {
     fn from(value: Addr) -> Self {
         match value {
             Addr::Ip(addr) => TransportAddr::Ip(addr),
-            Addr::Relay(url, _) => TransportAddr::Relay(url),
+            Addr::Relay(url, relay_id) => TransportAddr::Relay(url, relay_id),
             Addr::Custom(addr) => TransportAddr::Custom(addr),
         }
     }
@@ -801,8 +801,8 @@ impl PartialEq<TransportAddr> for Addr {
             Addr::Ip(socket_addr) => {
                 matches!(other, TransportAddr::Ip(a) if a == socket_addr)
             }
-            Addr::Relay(relay_url, _) => {
-                matches!(other, TransportAddr::Relay(a) if a == relay_url)
+            Addr::Relay(relay_url, relay_id) => {
+                matches!(other, TransportAddr::Relay(a, id) if a == relay_url && id == relay_id)
             }
             Addr::Custom(custom_addr) => {
                 matches!(other, TransportAddr::Custom(a) if a == custom_addr)
@@ -831,8 +831,8 @@ pub enum FourTuple {
     Relay {
         /// The URL of the relay server carrying this path.
         url: RelayUrl,
-        /// The remote endpoint reached through the relay.
-        endpoint_id: EndpointId,
+        /// The remote Ed25519 relay routing ID reached through the relay.
+        relay_id: RelayId,
     },
     /// A path over a custom transport.
     Custom {
@@ -852,7 +852,7 @@ impl FourTuple {
                 remote,
                 local: None,
             },
-            Addr::Relay(url, endpoint_id) => Self::Relay { url, endpoint_id },
+            Addr::Relay(url, relay_id) => Self::Relay { url, relay_id },
             Addr::Custom(remote) => Self::Custom {
                 remote,
                 local: None,
@@ -874,7 +874,7 @@ impl FourTuple {
                     _ => None,
                 },
             },
-            Addr::Relay(url, endpoint_id) => Self::Relay { url, endpoint_id },
+            Addr::Relay(url, relay_id) => Self::Relay { url, relay_id },
             Addr::Custom(remote) => Self::Custom {
                 remote,
                 local: match local {
@@ -889,7 +889,7 @@ impl FourTuple {
     pub fn remote(&self) -> Addr {
         match self {
             Self::Ip { remote, .. } => Addr::Ip(*remote),
-            Self::Relay { url, endpoint_id } => Addr::Relay(url.clone(), *endpoint_id),
+            Self::Relay { url, relay_id } => Addr::Relay(url.clone(), *relay_id),
             Self::Custom { remote, .. } => Addr::Custom(remote.clone()),
         }
     }
@@ -936,8 +936,8 @@ impl fmt::Display for FourTuple {
                     write!(f, "Ip({remote})")
                 }
             }
-            FourTuple::Relay { url, endpoint_id } => {
-                write!(f, "Relay({url}, {})", endpoint_id.fmt_short())
+            FourTuple::Relay { url, relay_id } => {
+                write!(f, "Relay({url}, {})", relay_id.fmt_short())
             }
             FourTuple::Custom { remote, local } => {
                 if let Some(local) = local {
@@ -1007,15 +1007,15 @@ impl TransportsSender {
                     }
                 }
             },
-            FourTuple::Relay { url, endpoint_id } => {
+            FourTuple::Relay { url, relay_id } => {
                 let mut has_valid_sender = false;
                 for sender in self
                     .relay
                     .iter_mut()
-                    .filter(|s| s.is_valid_send_addr(url, endpoint_id))
+                    .filter(|s| s.is_valid_send_addr(url, relay_id))
                 {
                     has_valid_sender = true;
-                    match sender.poll_send(cx, url.clone(), *endpoint_id, transmit) {
+                    match sender.poll_send(cx, url.clone(), *relay_id, transmit) {
                         Poll::Pending => {}
                         Poll::Ready(res) => return Poll::Ready(res),
                     }
@@ -1226,7 +1226,7 @@ impl noq::UdpSender for Sender {
                     .relay_addrs
                     .lookup(&relay_mapped_addr)
                 {
-                    Some((url, endpoint_id)) => FourTuple::Relay { url, endpoint_id },
+                    Some((url, relay_id)) => FourTuple::Relay { url, relay_id },
                     None => {
                         error!("unknown RelayMappedAddr, dropped transmit");
                         return Poll::Ready(Ok(()));

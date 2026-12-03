@@ -5,7 +5,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use iroh_base::{EndpointId, RelayUrl};
+use iroh_base::{RelayId, RelayUrl};
 use iroh_relay::protos::relay::Datagrams;
 use n0_future::{
     ready,
@@ -27,7 +27,7 @@ pub(crate) use self::actor::{
 use self::actor::{RelayActor, RelayActorMessage, RelayRecvDatagram, RelaySendItem};
 
 type RelayAddrWatcher =
-    n0_watcher::Map<n0_watcher::Direct<Option<RelayStatus>>, Option<(RelayUrl, EndpointId)>>;
+    n0_watcher::Map<n0_watcher::Direct<Option<RelayStatus>>, Option<(RelayUrl, RelayId)>>;
 
 #[derive(Debug)]
 pub(crate) struct RelayTransport {
@@ -40,7 +40,7 @@ pub(crate) struct RelayTransport {
     actor_sender: mpsc::Sender<RelayActorMessage>,
     _actor_handle: AbortOnDropHandle<()>,
     my_relay: HomeRelayWatch,
-    my_endpoint_id: EndpointId,
+    my_relay_id: RelayId,
 }
 
 impl std::fmt::Display for RelayTransport {
@@ -57,7 +57,7 @@ impl RelayTransport {
 
         let (actor_sender, actor_receiver) = mpsc::channel(256);
 
-        let my_endpoint_id = config.secret_key.public();
+        let my_relay_id = config.secret_key.public();
         let my_relay = config.my_relay.clone();
 
         let relay_actor = RelayActor::new(config, relay_datagram_recv_tx, cancel_token);
@@ -78,7 +78,7 @@ impl RelayTransport {
             actor_sender,
             _actor_handle: actor_handle,
             my_relay,
-            my_endpoint_id,
+            my_relay_id,
         }
     }
 
@@ -195,10 +195,10 @@ impl RelayTransport {
     }
 
     pub(super) fn local_addr_watch(&self) -> RelayAddrWatcher {
-        let my_endpoint_id = self.my_endpoint_id;
+        let my_relay_id = self.my_relay_id;
         self.my_relay
             .watch()
-            .map(move |status| status.map(|status| (status.url().clone(), my_endpoint_id)))
+            .map(move |status| status.map(|status| (status.url().clone(), my_relay_id)))
     }
 
     pub(super) fn my_relay_status(&self) -> n0_watcher::Direct<Option<RelayStatus>> {
@@ -279,7 +279,7 @@ pub(crate) struct RelaySender {
 }
 
 impl RelaySender {
-    pub(super) fn is_valid_send_addr(&self, _url: &RelayUrl, _endpoint_id: &EndpointId) -> bool {
+    pub(super) fn is_valid_send_addr(&self, _url: &RelayUrl, _relay_id: &RelayId) -> bool {
         true
     }
 
@@ -287,14 +287,14 @@ impl RelaySender {
         &mut self,
         cx: &mut Context,
         dest_url: RelayUrl,
-        dest_endpoint: EndpointId,
+        dest_relay: RelayId,
         transmit: &Transmit<'_>,
     ) -> Poll<io::Result<()>> {
         match ready!(self.sender.poll_reserve(cx)) {
             Ok(()) => {
                 let contents = datagrams_from_transmit(transmit);
                 let item = RelaySendItem {
-                    remote_endpoint: dest_endpoint,
+                    remote_endpoint: dest_relay,
                     url: dest_url.clone(),
                     datagrams: contents,
                 };
@@ -339,7 +339,7 @@ mod tests {
         time::Duration,
     };
 
-    use iroh_base::{EndpointId, SecretKey};
+    use iroh_base::{RelayId as EndpointId, RelaySecretKey as SecretKey};
     use iroh_relay::{
         RelayMap,
         tls::{CaTlsConfig, default_provider},

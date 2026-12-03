@@ -518,10 +518,11 @@ async fn run(
         }
         AttachTarget::Iroh {
             endpoint_id,
-            pq_id,
+            routing_id,
             access,
         } => {
-            let (connection, endpoint) = connect_iroh(endpoint_id, pq_id, &access, events).await?;
+            let (connection, endpoint) =
+                connect_iroh(endpoint_id, routing_id, &access, events).await?;
             (connection, endpoint, None)
         }
     };
@@ -806,20 +807,17 @@ async fn connect_local(
     let host = rho_rpc::local_host(&paths)?;
     // Before the dial: a host that restarts between the two is then the
     // old process gone, and the next dial reaches the new one.
-    let process = rho_rpc::watch_local_host(&paths, host.routing).await?;
+    let process = rho_rpc::watch_local_host(&paths, host).await?;
     let endpoint = client_endpoint().await?;
-    let client_pq_id = endpoint
-        .pq_id()
-        .context("local iroh client endpoint has no ML-DSA-65 identity")?;
     let connection = rho_rpc::connect_host(
         &endpoint,
-        host.routing,
-        host.pq_id,
+        host,
+        None,
         rho_rpc::protocol::IROH_ALPN,
         Some(&paths),
     )
     .await?;
-    match rho_rpc::authenticate_iroh_client(&connection, client_pq_id, None).await? {
+    match rho_rpc::authenticate_iroh_client(&connection, endpoint.id(), None).await? {
         rho_iroh_auth::ClientAuthResult::Approved => Ok((connection, endpoint, process)),
         rho_iroh_auth::ClientAuthResult::Unavailable => {
             anyhow::bail!("the local agent host had no room for this window")
@@ -832,7 +830,7 @@ async fn connect_local(
 
 async fn connect_iroh(
     host_id: iroh::EndpointId,
-    host_pq_id: iroh::tls::PqIdentityId,
+    routing_id: Option<iroh::RelayId>,
     access: &IrohAccess,
     events: &EventSink,
 ) -> anyhow::Result<(iroh::endpoint::Connection, iroh::Endpoint)> {
@@ -842,14 +840,11 @@ async fn connect_iroh(
             remote_rho,
         } => {
             let endpoint = client_endpoint().await?;
-            let client_pq_id = endpoint
-                .pq_id()
-                .context("ephemeral iroh client endpoint has no ML-DSA-65 identity")?;
             tracing::info!(
                 destination = ssh_destination,
                 "trusting ephemeral iroh client over SSH"
             );
-            trust_in_memory_over_ssh(ssh_destination, remote_rho, client_pq_id).await?;
+            trust_in_memory_over_ssh(ssh_destination, remote_rho, endpoint.id()).await?;
             tracing::info!(
                 destination = ssh_destination,
                 "ephemeral iroh client trusted over SSH"
@@ -867,9 +862,6 @@ async fn connect_iroh(
                 })?
         }
     };
-    let client_pq_id = endpoint
-        .pq_id()
-        .context("iroh client endpoint has no ML-DSA-65 identity")?;
     let pairing = match access {
         IrohAccess::Link { key } => Some(key),
         _ => None,
@@ -877,12 +869,12 @@ async fn connect_iroh(
     let connection = rho_rpc::connect_host(
         &endpoint,
         host_id,
-        host_pq_id,
+        routing_id,
         rho_rpc::protocol::IROH_ALPN,
         None,
     )
     .await?;
-    match rho_rpc::authenticate_iroh_client(&connection, client_pq_id, pairing).await? {
+    match rho_rpc::authenticate_iroh_client(&connection, endpoint.id(), pairing).await? {
         rho_iroh_auth::ClientAuthResult::Approved => {}
         rho_iroh_auth::ClientAuthResult::EnrollmentRequired(code)
             if matches!(access, IrohAccess::Fido | IrohAccess::Link { .. }) =>
@@ -926,16 +918,16 @@ const SSH_CONNECT_TIMEOUT_SECS: u32 = 15;
 async fn trust_in_memory_over_ssh(
     destination: &str,
     remote_rho: &str,
-    pq_id: iroh::tls::PqIdentityId,
+    endpoint_id: iroh::EndpointId,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!destination.starts_with('-'), "invalid SSH destination");
     anyhow::ensure!(
         is_safe_remote_executable(remote_rho),
         "invalid remote rho executable path"
     );
-    // A post-quantum identity's text form has a fixed safe alphabet even though
+    // An endpoint id's z-base-32 text form has a fixed safe alphabet even though
     // OpenSSH sends the remote argv through the login shell.
-    let pq_id = pq_id.to_z32();
+    let endpoint_id = endpoint_id.to_z32();
     // Nothing here can answer a password or a host key question: SSH
     // fails at once rather than waiting on a terminal nobody sees.
     let output = tokio::process::Command::new("ssh")
@@ -943,7 +935,7 @@ async fn trust_in_memory_over_ssh(
         .arg(format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}"))
         .arg("--")
         .arg(destination)
-        .args([remote_rho, "iroh", "trust-in-memory", &pq_id])
+        .args([remote_rho, "iroh", "trust-in-memory", &endpoint_id])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -1115,9 +1107,10 @@ mod shutdown_tests {
             "the supervisor ends when quit closes it, rather than sleeping on"
         );
 
+        let secret = iroh::SecretKey::from([9; 32]);
         let (refusing, retry_refused, supervisor) = start(crate::AttachTarget::Iroh {
-            endpoint_id: iroh::SecretKey::from([9; 32]).public(),
-            pq_id: iroh::tls::PqSecretKey::from_bytes(&[9; 32]).id(),
+            endpoint_id: secret.public(),
+            routing_id: Some(secret.derive_routing_key().public()),
             access: crate::IrohAccess::Fido,
         });
         runtime.block_on(async {

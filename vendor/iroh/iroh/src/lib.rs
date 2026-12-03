@@ -283,15 +283,18 @@ pub mod protocol;
 
 pub use endpoint::{Endpoint, RelayMode};
 pub use iroh_base::{
-    EndpointAddr, EndpointId, KeyParsingError, PublicKey, RelayUrl, RelayUrlParseError, SecretKey,
-    Signature, SignatureError, TransportAddr,
+    CustomAddr, EndpointAddr, EndpointId, KeyParsingError, RelayId, RelayPublicKey,
+    RelaySecretKey, RelaySignature, RelayUrl, RelayUrlParseError, SignatureError, TransportAddr,
 };
+/// Primary endpoint public identity (ML-DSA-65 SPKI digest), alias of [`EndpointId`].
+pub type PublicKey = EndpointId;
 #[cfg(not(wasm_browser))]
 pub use iroh_dns::dns;
 pub use iroh_dns::endpoint_info;
 pub use iroh_relay::{RelayConfig, RelayMap};
 pub use n0_watcher::Watcher;
 pub use net_report::{NetReportConfig, TIMEOUT as NET_REPORT_TIMEOUT};
+pub use tls::SecretKey;
 
 #[cfg(feature = "unstable-net-report")]
 pub mod unstable_net_report {

@@ -44,12 +44,10 @@ pub enum ClientAuthResult {
 /// A `pairing` key pairs a client the host does not trust yet.
 pub async fn authenticate_client(
     connection: &iroh::endpoint::Connection,
-    client_pq_id: iroh::tls::PqIdentityId,
+    client_id: iroh::EndpointId,
     pairing: Option<&PairingKey>,
 ) -> anyhow::Result<ClientAuthResult> {
-    let server_pq_id = connection
-        .remote_pq_id()
-        .ok_or_else(|| anyhow::anyhow!("iroh connection did not authenticate with ML-DSA-65"))?;
+    let server_id = connection.remote_id();
     let (mut send, mut recv) = connection.open_bi().await?;
     send.write_all(AUTH_REQUEST).await?;
     let key: &[u8; 32] = pairing.map_or(&[0; 32], PairingKey::as_bytes);
@@ -61,7 +59,7 @@ pub async fn authenticate_client(
     } else if response == "unavailable\n" {
         ClientAuthResult::Unavailable
     } else if response == "enrollment-required\n" {
-        let code = shared::enrollment_code(connection, server_pq_id, client_pq_id);
+        let code = shared::enrollment_code(connection, server_id, client_id);
         ClientAuthResult::EnrollmentRequired(code)
     } else {
         anyhow::bail!("invalid iroh auth response")
@@ -85,9 +83,7 @@ pub async fn authenticate_server_connection(
 ) -> anyhow::Result<ServerAuthDecision> {
     use std::time::Duration;
 
-    let client_pq_id = connection
-        .remote_pq_id()
-        .ok_or_else(|| anyhow::anyhow!("iroh client did not authenticate with ML-DSA-65"))?;
+    let client_id = connection.remote_id();
 
     tokio::time::timeout(Duration::from_secs(10), async {
         let (mut send, mut recv) = connection.accept_bi().await?;
@@ -107,7 +103,7 @@ pub async fn authenticate_server_connection(
         let decision = match preapproved {
             Some(preapproved) => {
                 anyhow::ensure!(
-                    preapproved.matches(client_pq_id),
+                    preapproved.matches(client_id),
                     "preapproved endpoint does not match connection"
                 );
                 ServerAuthDecision::Approved

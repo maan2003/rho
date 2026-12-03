@@ -4,7 +4,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iroh::EndpointId;
 use iroh::endpoint::{Connection, WeakConnectionHandle};
-use iroh::tls::PqIdentityId;
 use redb::{TableDefinition, TypeName};
 use redb_derive::Value;
 use rho_db::RhoDb;
@@ -23,17 +22,17 @@ const MAX_RECENT_ENROLLMENT_CODES: usize = 4096;
 const REVOKED: &[u8] = b"this device's key was revoked";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct TrustedClientId(PqIdentityId);
+struct TrustedClientId(EndpointId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Value)]
 struct TrustedClientValue {
     trusted_at_unix_secs: u64,
 }
 
-/// A client the host trusts for good: a device's ML-DSA-65 identity.
+/// A client the host trusts for good: a device's ML-DSA-65 endpoint identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustedClient {
-    pub pq_id: PqIdentityId,
+    pub endpoint_id: EndpointId,
     /// When it came to be trusted, in seconds since the Unix epoch.
     pub trusted_at_unix_secs: u64,
     /// What the device calls itself, once it has said.
@@ -55,13 +54,13 @@ pub enum ServerAuthDecision {
     Unavailable,
 }
 
-/// Proof that this authenticator admitted a post-quantum identity immediately
-/// after its authenticated QUIC handshake.
-pub struct PreapprovedEndpoint(PqIdentityId);
+/// Proof that this authenticator admitted an endpoint immediately after its
+/// authenticated ML-DSA-65 QUIC handshake.
+pub struct PreapprovedEndpoint(EndpointId);
 
 impl PreapprovedEndpoint {
-    pub(crate) fn matches(&self, pq_id: PqIdentityId) -> bool {
-        self.0 == pq_id
+    pub(crate) fn matches(&self, endpoint_id: EndpointId) -> bool {
+        self.0 == endpoint_id
     }
 }
 
@@ -75,15 +74,14 @@ pub struct IrohAuth {
 #[derive(Debug)]
 struct IrohAuthInner {
     server_endpoint_id: EndpointId,
-    server_pq_id: PqIdentityId,
     trusted: TrustedClients,
     memory_trusted: tokio::sync::Mutex<MemoryTrustedClients>,
     pending: tokio::sync::Mutex<PendingEnrollments>,
     pairing: tokio::sync::Mutex<PairingKeys>,
     /// Each client's connections admitted while they are open, by its ML-DSA-65
-    /// identity: what revoking the key closes. A handle does not keep its
-    /// connection open, and one closed goes at the next admission.
-    admitted: std::sync::Mutex<HashMap<PqIdentityId, Vec<WeakConnectionHandle>>>,
+    /// endpoint identity: what revoking the key closes. A handle does not keep
+    /// its connection open, and one closed goes at the next admission.
+    admitted: std::sync::Mutex<HashMap<EndpointId, Vec<WeakConnectionHandle>>>,
 }
 
 /// How long a pairing key printed by the host stays good.
@@ -128,7 +126,7 @@ impl PairingKeys {
 
 #[derive(Debug, Default)]
 struct MemoryTrustedClients {
-    expires: HashMap<PqIdentityId, Instant>,
+    expires: HashMap<EndpointId, Instant>,
 }
 
 #[derive(Clone, Debug)]
@@ -148,7 +146,7 @@ struct PendingEnrollments {
 
 #[derive(Clone, Debug)]
 struct PendingClient {
-    client_pq_id: PqIdentityId,
+    client_endpoint_id: EndpointId,
     expires_at: Instant,
 }
 
@@ -178,7 +176,7 @@ impl redb::Value for TrustedClientId {
         Self: 'a,
     {
         let bytes: [u8; 32] = data.try_into().expect("trusted client id length");
-        Self(PqIdentityId::from_bytes(bytes))
+        Self(EndpointId::from_bytes(&bytes))
     }
 
     fn as_bytes<'a, 'b: 'a>(value: &'a Self::SelfType<'b>) -> Self::AsBytes<'a>
@@ -207,11 +205,11 @@ impl TrustedClients {
         }
     }
 
-    async fn is_trusted(&self, client_pq_id: PqIdentityId) -> bool {
+    async fn is_trusted(&self, client_endpoint_id: EndpointId) -> bool {
         self.ensure_tables().await;
         let read = self.db.read();
         let table = read.open_table(TRUSTED_CLIENTS);
-        table.get(TrustedClientId(client_pq_id)).is_some()
+        table.get(TrustedClientId(client_endpoint_id)).is_some()
     }
 
     async fn all(&self) -> Vec<TrustedClient> {
@@ -221,7 +219,7 @@ impl TrustedClients {
         read.open_table(TRUSTED_CLIENTS)
             .iter()
             .map(|(id, value)| TrustedClient {
-                pq_id: id.value().0,
+                endpoint_id: id.value().0,
                 trusted_at_unix_secs: value.value().trusted_at_unix_secs,
                 name: names.get(id.value()).map(|name| name.value().to_owned()),
             })
@@ -229,9 +227,9 @@ impl TrustedClients {
     }
 
     /// Keeps `name` for a client trusted for good; says whether it is one.
-    async fn name(&self, client_pq_id: PqIdentityId, name: &str) -> bool {
+    async fn name(&self, client_endpoint_id: EndpointId, name: &str) -> bool {
         self.ensure_tables().await;
-        let id = TrustedClientId(client_pq_id);
+        let id = TrustedClientId(client_endpoint_id);
         let mut write = self.db.write().await;
         let trusted = write.open_table(TRUSTED_CLIENTS).get(id).is_some();
         if trusted {
@@ -241,10 +239,10 @@ impl TrustedClients {
         trusted
     }
 
-    async fn trust(&self, client_pq_id: PqIdentityId) {
+    async fn trust(&self, client_endpoint_id: EndpointId) {
         let mut write = self.db.write().await;
         write.open_table(TRUSTED_CLIENTS).insert(
-            TrustedClientId(client_pq_id),
+            TrustedClientId(client_endpoint_id),
             TrustedClientValue {
                 trusted_at_unix_secs: unix_now_secs(),
             },
@@ -252,16 +250,16 @@ impl TrustedClients {
         write.commit();
     }
 
-    async fn revoke(&self, client_pq_id: PqIdentityId) -> bool {
+    async fn revoke(&self, client_endpoint_id: EndpointId) -> bool {
         self.ensure_tables().await;
         let mut write = self.db.write().await;
         let removed = write
             .open_table(TRUSTED_CLIENTS)
-            .remove(TrustedClientId(client_pq_id))
+            .remove(TrustedClientId(client_endpoint_id))
             .is_some();
         write
             .open_table(CLIENT_NAMES)
-            .remove(TrustedClientId(client_pq_id));
+            .remove(TrustedClientId(client_endpoint_id));
         write.commit();
         removed
     }
@@ -298,12 +296,12 @@ impl PendingEnrollments {
 
     fn insert(
         &mut self,
-        client_pq_id: PqIdentityId,
+        client_endpoint_id: EndpointId,
         code: EnrollmentCode,
     ) -> Result<(), BeginEnrollmentError> {
         self.prune();
         if let Some(existing_code) = self.active.iter().find_map(|(active_code, pending)| {
-            (pending.client_pq_id == client_pq_id).then_some(*active_code)
+            (pending.client_endpoint_id == client_endpoint_id).then_some(*active_code)
         }) {
             self.active.remove(&existing_code);
             self.remember_recent(existing_code);
@@ -320,7 +318,7 @@ impl PendingEnrollments {
         self.active.insert(
             code,
             PendingClient {
-                client_pq_id,
+                client_endpoint_id,
                 expires_at: Instant::now() + self.pending_ttl,
             },
         );
@@ -364,33 +362,33 @@ impl PendingEnrollments {
 }
 
 impl MemoryTrustedClients {
-    fn is_trusted(&mut self, client_pq_id: PqIdentityId) -> bool {
+    fn is_trusted(&mut self, client_endpoint_id: EndpointId) -> bool {
         self.prune();
-        let Some(expires_at) = self.expires.get_mut(&client_pq_id) else {
+        let Some(expires_at) = self.expires.get_mut(&client_endpoint_id) else {
             return false;
         };
         *expires_at = Instant::now() + MEMORY_TRUST_TTL;
         true
     }
 
-    fn trust(&mut self, client_pq_id: PqIdentityId) {
+    fn trust(&mut self, client_endpoint_id: EndpointId) {
         self.prune();
         if self.expires.len() >= MAX_MEMORY_TRUSTED_CLIENTS
-            && !self.expires.contains_key(&client_pq_id)
+            && !self.expires.contains_key(&client_endpoint_id)
             && let Some(oldest) = self
                 .expires
                 .iter()
                 .min_by_key(|(_, expires_at)| *expires_at)
-                .map(|(pq_id, _)| *pq_id)
+                .map(|(endpoint_id, _)| *endpoint_id)
         {
             self.expires.remove(&oldest);
         }
         self.expires
-            .insert(client_pq_id, Instant::now() + MEMORY_TRUST_TTL);
+            .insert(client_endpoint_id, Instant::now() + MEMORY_TRUST_TTL);
     }
 
-    fn revoke(&mut self, client_pq_id: PqIdentityId) -> bool {
-        self.expires.remove(&client_pq_id).is_some()
+    fn revoke(&mut self, client_endpoint_id: EndpointId) -> bool {
+        self.expires.remove(&client_endpoint_id).is_some()
     }
 
     fn prune(&mut self) {
@@ -400,33 +398,22 @@ impl MemoryTrustedClients {
 }
 
 impl IrohAuth {
-    pub fn new(db: RhoDb, server_endpoint_id: EndpointId, server_pq_id: PqIdentityId) -> Self {
-        Self::with_pending(
-            db,
-            server_endpoint_id,
-            server_pq_id,
-            PendingEnrollments::default(),
-        )
+    pub fn new(db: RhoDb, server_endpoint_id: EndpointId) -> Self {
+        Self::with_pending(db, server_endpoint_id, PendingEnrollments::default())
     }
 
     pub fn server_endpoint_id(&self) -> EndpointId {
         self.inner.server_endpoint_id
     }
 
-    pub fn server_pq_id(&self) -> PqIdentityId {
-        self.inner.server_pq_id
-    }
-
     fn with_pending(
         db: RhoDb,
         server_endpoint_id: EndpointId,
-        server_pq_id: PqIdentityId,
         pending: PendingEnrollments,
     ) -> Self {
         Self {
             inner: Arc::new(IrohAuthInner {
                 server_endpoint_id,
-                server_pq_id,
                 trusted: TrustedClients::new(db),
                 memory_trusted: tokio::sync::Mutex::new(MemoryTrustedClients::default()),
                 pending: tokio::sync::Mutex::new(pending),
@@ -439,10 +426,10 @@ impl IrohAuth {
     #[cfg(test)]
     async fn begin_enrollment(
         &self,
-        client_pq_id: PqIdentityId,
+        client_endpoint_id: EndpointId,
         code: EnrollmentCode,
     ) -> Result<bool, BeginEnrollmentError> {
-        if self.is_trusted_endpoint(client_pq_id).await {
+        if self.is_trusted_endpoint(client_endpoint_id).await {
             return Ok(true);
         }
 
@@ -450,7 +437,7 @@ impl IrohAuth {
             .pending
             .lock()
             .await
-            .insert(client_pq_id, code)?;
+            .insert(client_endpoint_id, code)?;
         Ok(false)
     }
 
@@ -462,25 +449,23 @@ impl IrohAuth {
         conn: &Connection,
         pairing: Option<PairingKey>,
     ) -> ServerAuthDecision {
-        let Some(client_pq_id) = conn.remote_pq_id() else {
-            return ServerAuthDecision::Unavailable;
-        };
-        if self.is_trusted_endpoint(client_pq_id).await {
+        let client_endpoint_id = conn.remote_id();
+        if self.is_trusted_endpoint(client_endpoint_id).await {
             return ServerAuthDecision::Approved;
         }
         if let Some(key) = pairing
             && self.inner.pairing.lock().await.spend(&key)
         {
-            self.inner.trusted.trust(client_pq_id).await;
+            self.inner.trusted.trust(client_endpoint_id).await;
             return ServerAuthDecision::Approved;
         }
-        let code = enrollment_code(conn, self.inner.server_pq_id, client_pq_id);
+        let code = enrollment_code(conn, self.inner.server_endpoint_id, client_endpoint_id);
         match self
             .inner
             .pending
             .lock()
             .await
-            .insert(client_pq_id, code)
+            .insert(client_endpoint_id, code)
         {
             Ok(()) => ServerAuthDecision::EnrollmentRequired(code),
             Err(_) => ServerAuthDecision::Unavailable,
@@ -492,32 +477,32 @@ impl IrohAuth {
     /// confirmation, and a revoke meanwhile closes it once it is admitted.
     pub async fn preapprove_endpoint(
         &self,
-        client_pq_id: PqIdentityId,
+        client_endpoint_id: EndpointId,
     ) -> Option<PreapprovedEndpoint> {
-        self.is_trusted_endpoint(client_pq_id)
+        self.is_trusted_endpoint(client_endpoint_id)
             .await
-            .then_some(PreapprovedEndpoint(client_pq_id))
+            .then_some(PreapprovedEndpoint(client_endpoint_id))
     }
 
-    async fn is_trusted_endpoint(&self, client_pq_id: PqIdentityId) -> bool {
+    async fn is_trusted_endpoint(&self, client_endpoint_id: EndpointId) -> bool {
         if self
             .inner
             .memory_trusted
             .lock()
             .await
-            .is_trusted(client_pq_id)
+            .is_trusted(client_endpoint_id)
         {
             return true;
         }
-        self.inner.trusted.is_trusted(client_pq_id).await
+        self.inner.trusted.is_trusted(client_endpoint_id).await
     }
 
     /// Whether the user approved the endpoint as a GCCP host
     /// ([`crate::gccp_hosts`]). That says nothing about it as a client.
-    pub async fn is_gccp_host(&self, pq_id: PqIdentityId) -> bool {
+    pub async fn is_gccp_host(&self, endpoint_id: EndpointId) -> bool {
         self.inner.trusted.ensure_tables().await;
         let read = self.inner.trusted.db.read();
-        crate::gccp_hosts::name(&read, pq_id.as_bytes()).is_some()
+        crate::gccp_hosts::name(&read, endpoint_id.as_bytes()).is_some()
     }
 
     /// A new pairing key, good for one client within [`PAIRING_TTL`].
@@ -526,20 +511,20 @@ impl IrohAuth {
     }
 
     /// Trust the exact client ML-DSA-65 identity associated with this active code.
-    pub async fn approve_code(&self, code: &EnrollmentCode) -> Result<PqIdentityId, ApproveError> {
+    pub async fn approve_code(&self, code: &EnrollmentCode) -> Result<EndpointId, ApproveError> {
         let pending = self.inner.pending.lock().await.take_for_approval(code)?;
-        self.inner.trusted.trust(pending.client_pq_id).await;
-        Ok(pending.client_pq_id)
+        self.inner.trusted.trust(pending.client_endpoint_id).await;
+        Ok(pending.client_endpoint_id)
     }
 
     /// Trust a client ML-DSA-65 identity directly in agent host memory. Intended
     /// for a local control client reached through an already-authenticated SSH login.
-    pub async fn trust_in_memory(&self, client_pq_id: PqIdentityId) {
+    pub async fn trust_in_memory(&self, client_endpoint_id: EndpointId) {
         self.inner
             .memory_trusted
             .lock()
             .await
-            .trust(client_pq_id);
+            .trust(client_endpoint_id);
     }
 
     /// Every client trusted for good, by an approved code or a pairing link.
@@ -552,18 +537,15 @@ impl IrohAuth {
     /// Keeps what a client trusted for good calls itself, so the user can
     /// tell it from the others ([`Self::trusted_clients`]); one trusted
     /// only for a while is not kept, and the answer says so.
-    pub async fn name_client(&self, client_pq_id: PqIdentityId, name: &str) -> bool {
-        self.inner.trusted.name(client_pq_id, name).await
+    pub async fn name_client(&self, client_endpoint_id: EndpointId, name: &str) -> bool {
+        self.inner.trusted.name(client_endpoint_id, name).await
     }
 
     /// Holds `connection`, just admitted as a client, for a revoke of its
     /// key to close. One whose key was revoked while it was being admitted
     /// is closed now; the answer says whether it stays open.
     pub(crate) async fn admit(&self, connection: &Connection) -> bool {
-        let Some(client) = connection.remote_pq_id() else {
-            connection.close(0u32.into(), REVOKED);
-            return false;
-        };
+        let client = connection.remote_id();
         {
             let mut admitted = self.inner.admitted.lock().expect("admitted connections");
             admitted.retain(|_, held| {
@@ -591,20 +573,20 @@ impl IrohAuth {
     /// Takes back trust in a client endpoint, persistent or for its
     /// connections' while, and closes every connection it has open: it must
     /// enroll again to reach the host.
-    pub async fn revoke(&self, client_pq_id: PqIdentityId) -> bool {
+    pub async fn revoke(&self, client_endpoint_id: EndpointId) -> bool {
         let memory_removed = self
             .inner
             .memory_trusted
             .lock()
             .await
-            .revoke(client_pq_id);
-        let removed = self.inner.trusted.revoke(client_pq_id).await || memory_removed;
+            .revoke(client_endpoint_id);
+        let removed = self.inner.trusted.revoke(client_endpoint_id).await || memory_removed;
         let open = self
             .inner
             .admitted
             .lock()
             .expect("admitted connections")
-            .remove(&client_pq_id)
+            .remove(&client_endpoint_id)
             .unwrap_or_default();
         for connection in open.iter().filter_map(WeakConnectionHandle::upgrade) {
             connection.close(0u32.into(), REVOKED);
@@ -630,25 +612,21 @@ mod tests {
         iroh::SecretKey::from_bytes(&[seed; 32]).public()
     }
 
-    fn pq_id(seed: u8) -> PqIdentityId {
-        iroh::tls::PqSecretKey::from_bytes(&[seed; 32]).id()
-    }
-
     #[test]
     fn pending_rejects_duplicate_active_and_recent_codes() {
         let mut pending = PendingEnrollments::default();
         let code = EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap();
-        pending.insert(pq_id(11), code).unwrap();
+        pending.insert(endpoint_id(11), code).unwrap();
         assert!(matches!(
-            pending.insert(pq_id(12), code),
+            pending.insert(endpoint_id(12), code),
             Err(BeginEnrollmentError::DuplicateCode)
         ));
         assert_eq!(
-            pending.take_for_approval(&code).unwrap().client_pq_id,
-            pq_id(11)
+            pending.take_for_approval(&code).unwrap().client_endpoint_id,
+            endpoint_id(11)
         );
         assert!(matches!(
-            pending.insert(pq_id(12), code),
+            pending.insert(endpoint_id(12), code),
             Err(BeginEnrollmentError::DuplicateCode)
         ));
     }
@@ -656,11 +634,10 @@ mod tests {
     #[tokio::test]
     async fn approving_code_pins_exact_client_key() {
         let temp = tempfile::tempdir().unwrap();
-        let client = pq_id(2);
+        let client = endpoint_id(2);
         let auth = IrohAuth::new(
             RhoDb::open(temp.path().join("auth.redb")),
             endpoint_id(1),
-            pq_id(1),
         );
         let code = EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap();
 
@@ -691,9 +668,8 @@ mod tests {
         let auth = IrohAuth::new(
             RhoDb::open(temp.path().join("auth.redb")),
             endpoint_id(1),
-            pq_id(1),
         );
-        let (laptop, phone, session) = (pq_id(2), pq_id(3), pq_id(4));
+        let (laptop, phone, session) = (endpoint_id(2), endpoint_id(3), endpoint_id(4));
         for (client, code) in [(laptop, "ABCD-EFGH-JK"), (phone, "ABCD-EFGH-JM")] {
             let code = EnrollmentCode::from_str(code).unwrap();
             auth.begin_enrollment(client, code).await.unwrap();
@@ -708,7 +684,7 @@ mod tests {
                     .trusted_clients()
                     .await
                     .into_iter()
-                    .map(|client| client.pq_id)
+                    .map(|client| client.endpoint_id)
                     .collect();
                 ids.sort();
                 ids
@@ -736,9 +712,8 @@ mod tests {
         let auth = IrohAuth::new(
             RhoDb::open(temp.path().join("auth.redb")),
             endpoint_id(1),
-            pq_id(1),
         );
-        let (laptop, session) = (pq_id(2), pq_id(4));
+        let (laptop, session) = (endpoint_id(2), endpoint_id(4));
         let code = EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap();
         auth.begin_enrollment(laptop, code).await.unwrap();
         auth.approve_code(&code).await.unwrap();
@@ -747,7 +722,7 @@ mod tests {
             auth.trusted_clients()
                 .await
                 .into_iter()
-                .map(|client| (client.pq_id, client.name))
+                .map(|client| (client.endpoint_id, client.name))
                 .collect::<Vec<_>>()
         };
         assert_eq!(names().await, [(laptop, None)]);
@@ -769,11 +744,10 @@ mod tests {
     #[tokio::test]
     async fn direct_in_memory_trust_needs_no_pending_enrollment() {
         let temp = tempfile::tempdir().unwrap();
-        let client = pq_id(4);
+        let client = endpoint_id(4);
         let auth = IrohAuth::new(
             RhoDb::open(temp.path().join("auth.redb")),
             endpoint_id(1),
-            pq_id(1),
         );
         auth.trust_in_memory(client).await;
         assert!(
@@ -790,10 +764,13 @@ mod tests {
         let mut pending =
             PendingEnrollments::new(1, Duration::from_secs(60), Duration::from_secs(60));
         pending
-            .insert(pq_id(11), EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap())
+            .insert(endpoint_id(11), EnrollmentCode::from_str("ABCD-EFGH-JK").unwrap())
             .unwrap();
         assert!(matches!(
-            pending.insert(pq_id(12), EnrollmentCode::from_str("ABCD-EFGH-JM").unwrap(),),
+            pending.insert(
+                endpoint_id(12),
+                EnrollmentCode::from_str("ABCD-EFGH-JM").unwrap(),
+            ),
             Err(BeginEnrollmentError::PendingFull { max_pending: 1 })
         ));
     }
@@ -801,7 +778,7 @@ mod tests {
     #[test]
     fn recent_code_cache_is_bounded_under_reconnect_flood() {
         let mut pending = PendingEnrollments::default();
-        let client = pq_id(11);
+        let client = endpoint_id(11);
         for value in 0..(MAX_RECENT_ENROLLMENT_CODES + 100) {
             let code = EnrollmentCode::from_str(&format!("{value:010X}")).unwrap();
             pending.insert(client, code).unwrap();

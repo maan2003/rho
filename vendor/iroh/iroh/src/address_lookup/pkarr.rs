@@ -56,7 +56,7 @@
 
 use std::sync::Arc;
 
-use iroh_base::{EndpointId, RelayUrl, SecretKey};
+use iroh_base::{EndpointId, RelayId, RelaySecretKey, RelayUrl};
 use iroh_dns::{
     EncodingError,
     endpoint_info::{AddrFilter, EndpointInfo},
@@ -219,12 +219,18 @@ impl PkarrPublisherBuilder {
         self
     }
 
-    /// Builds the [`PkarrPublisher`] with the passed secret key for signing packets.
+    /// Builds the [`PkarrPublisher`] with the passed Ed25519 routing key for signing packets.
     ///
-    /// This publisher will be able to publish [pkarr](https://pkarr.org) records for [`SecretKey`].
-    pub fn build(self, secret_key: SecretKey, tls_config: rustls::ClientConfig) -> PkarrPublisher {
+    /// This publisher will be able to publish [pkarr](https://pkarr.org) records for [`RelaySecretKey`].
+    pub fn build(
+        self,
+        endpoint_id: EndpointId,
+        routing_key: RelaySecretKey,
+        tls_config: rustls::ClientConfig,
+    ) -> PkarrPublisher {
         PkarrPublisher::new(
-            secret_key,
+            endpoint_id,
+            routing_key,
             self.pkarr_relay,
             self.ttl,
             self.republish_interval,
@@ -246,7 +252,7 @@ impl AddressLookupBuilder for PkarrPublisherBuilder {
             self.dns_resolver = Some(endpoint.dns_resolver()?.clone());
         }
         let tls_config = endpoint.tls_config().clone();
-        Ok(self.build(endpoint.secret_key().clone(), tls_config))
+        Ok(self.build(endpoint.id(), endpoint.routing_key().clone(), tls_config))
     }
 }
 
@@ -296,7 +302,8 @@ impl PkarrPublisher {
     /// This allows creating the publisher with custom time-to-live values of the
     /// [`SignedPacket`]s as well as a custom republish interval.
     fn new(
-        secret_key: SecretKey,
+        endpoint_id: EndpointId,
+        routing_key: RelaySecretKey,
         pkarr_relay: Url,
         ttl: u32,
         republish_interval: Duration,
@@ -305,7 +312,6 @@ impl PkarrPublisher {
         addr_filter: AddrFilter,
     ) -> Self {
         debug!("creating pkarr publisher that publishes to {pkarr_relay}");
-        let endpoint_id = secret_key.public();
 
         #[cfg(wasm_browser)]
         let pkarr_client = PkarrRelayClient::new(pkarr_relay);
@@ -317,7 +323,7 @@ impl PkarrPublisher {
         let service = PublisherService {
             ttl,
             watcher: watchable.watch(),
-            secret_key,
+            routing_key,
             pkarr_client,
             republish_interval,
         };
@@ -349,6 +355,9 @@ impl PkarrPublisher {
     /// This is a nonblocking function, the actual update is performed in the background.
     pub fn update_endpoint_data(&self, data: &EndpointData) {
         let data = data.apply_filter(&self.addr_filter).into_owned();
+        if !data.has_addrs() && data.user_data().is_none() && self.watchable.get().is_none() {
+            return;
+        }
         let info = EndpointInfo::from_parts(self.endpoint_id, data);
         self.watchable.set(Some(info)).ok();
     }
@@ -363,8 +372,8 @@ impl AddressLookup for PkarrPublisher {
 /// Publish endpoint info to a pkarr relay.
 #[derive(derive_more::Debug, Clone)]
 struct PublisherService {
-    #[debug("SecretKey")]
-    secret_key: SecretKey,
+    #[debug("RelaySecretKey")]
+    routing_key: RelaySecretKey,
     #[debug("PkarrClient")]
     pkarr_client: PkarrRelayClient,
     watcher: n0_watcher::Direct<Option<EndpointInfo>>,
@@ -423,7 +432,7 @@ impl PublisherService {
             "Publishing endpoint info to pkarr"
         );
         let signed_packet = info
-            .to_pkarr_signed_packet(&self.secret_key, self.ttl)
+            .to_pkarr_signed_packet(&self.routing_key, self.ttl)
             .map_err(|err| e!(PkarrError::Encoding, err))?;
         self.pkarr_client.publish(&signed_packet).await?;
         trace!(
@@ -534,14 +543,16 @@ impl PkarrResolver {
 }
 
 impl AddressLookup for PkarrResolver {
-    fn resolve(
+    fn resolve_with_relay(
         &self,
         endpoint_id: EndpointId,
+        relay_id: Option<RelayId>,
     ) -> Option<BoxStream<Result<AddressLookupItem, AddressLookupError>>> {
+        let relay_id = relay_id?;
         let pkarr_client = self.pkarr_client.clone();
         let fut = async move {
-            let signed_packet = pkarr_client.resolve(endpoint_id).await?;
-            let info = EndpointInfo::from_pkarr_signed_packet(&signed_packet)
+            let signed_packet = pkarr_client.resolve(relay_id).await?;
+            let info = EndpointInfo::from_pkarr_signed_packet(endpoint_id, &signed_packet)
                 .map_err(|err| AddressLookupError::from_err_any("pkarr", err))?;
             let item = AddressLookupItem::new(info, "pkarr", None);
             Ok(item)
@@ -616,10 +627,10 @@ impl PkarrRelayClient {
         }
     }
 
-    /// Resolves a [`SignedPacket`] for the given [`EndpointId`].
+    /// Resolves a [`SignedPacket`] for the given Ed25519 [`RelayId`].
     pub async fn resolve(
         &self,
-        endpoint_id: EndpointId,
+        relay_id: RelayId,
     ) -> Result<SignedPacket, AddressLookupError> {
         let mut url = self.pkarr_relay_url.clone();
         url.path_segments_mut()
@@ -628,7 +639,7 @@ impl PkarrRelayClient {
                     url: self.pkarr_relay_url.clone().into()
                 })
             })?
-            .push(&endpoint_id.to_z32());
+            .push(&relay_id.to_z32());
 
         let response = self
             .http_client
@@ -648,7 +659,7 @@ impl PkarrRelayClient {
             .bytes()
             .await
             .map_err(|err| e!(PkarrError::HttpPayload, anyerr!(err)))?;
-        let packet = SignedPacket::from_relay_payload(&endpoint_id, &payload)
+        let packet = SignedPacket::from_relay_payload(&relay_id, &payload)
             .map_err(|err| e!(PkarrError::Verify, err))?;
         Ok(packet)
     }

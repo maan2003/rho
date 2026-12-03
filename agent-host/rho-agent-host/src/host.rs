@@ -23,7 +23,8 @@ use crate::{Services, debug};
 pub(crate) async fn serve<R, W>(
     services: Arc<Services>,
     iroh_auth: rho_iroh_auth::IrohAuth,
-    caller: iroh::tls::PqIdentityId,
+    routing_id: iroh::RelayId,
+    caller: iroh::EndpointId,
     origin: ClientOrigin,
     open: Open,
     reader: R,
@@ -36,7 +37,16 @@ where
     match open {
         Open::MainPushes => serve_main_pushes(&services.main_pushes, reader, writer).await,
         Open::Request(request) => {
-            serve_call(&services, &iroh_auth, caller, origin, request, &mut writer).await
+            serve_call(
+                &services,
+                &iroh_auth,
+                routing_id,
+                caller,
+                origin,
+                request,
+                &mut writer,
+            )
+            .await
         }
     }
 }
@@ -89,7 +99,7 @@ where
 async fn allow_main_pushes(
     services: &Services,
     iroh_auth: &rho_iroh_auth::IrohAuth,
-    caller: iroh::tls::PqIdentityId,
+    caller: iroh::EndpointId,
     origin: ClientOrigin,
     AllowMainPushes {
         workset,
@@ -202,7 +212,7 @@ const UNPAIRED_WINDOW: &str = "pair this window with this host first: run `rho` 
 /// as well.
 async fn may_grant(
     iroh_auth: &rho_iroh_auth::IrohAuth,
-    caller: iroh::tls::PqIdentityId,
+    caller: iroh::EndpointId,
     origin: ClientOrigin,
 ) -> bool {
     origin == ClientOrigin::Network
@@ -210,7 +220,7 @@ async fn may_grant(
             .trusted_clients()
             .await
             .iter()
-            .any(|client| client.pq_id == caller)
+            .any(|client| client.endpoint_id == caller)
 }
 
 /// A lease's length as the user says one: `30m`, `2h`, `2d`, to the
@@ -247,7 +257,8 @@ where
 async fn serve_call<W>(
     services: &Arc<Services>,
     iroh_auth: &rho_iroh_auth::IrohAuth,
-    caller: iroh::tls::PqIdentityId,
+    routing_id: iroh::RelayId,
+    caller: iroh::EndpointId,
     origin: ClientOrigin,
     request: Request,
     writer: &mut W,
@@ -322,11 +333,11 @@ where
                 let code = code
                     .parse::<rho_iroh_auth::EnrollmentCode>()
                     .map_err(|error| anyhow::anyhow!("{error}"))?;
-                let pq_id = auth
+                let endpoint_id = auth
                     .approve_code(&code)
                     .await
                     .map_err(|_| anyhow::anyhow!("no pending enrollment has this code"))?;
-                Ok(pq_id.to_z32())
+                Ok(endpoint_id.to_z32())
             })
             .await
         }
@@ -336,8 +347,8 @@ where
                 call,
                 |IrohTrustInMemory { endpoint_id }| async move {
                     let auth = iroh_auth;
-                    let pq_id = pq_identity(&endpoint_id)?;
-                    auth.trust_in_memory(pq_id).await;
+                    let endpoint_id = iroh_endpoint(&endpoint_id)?;
+                    auth.trust_in_memory(endpoint_id).await;
                     Ok(())
                 },
             )
@@ -348,7 +359,7 @@ where
                 let auth = iroh_auth;
                 let link = rho_iroh_auth::PairingLink {
                     endpoint_id: auth.server_endpoint_id(),
-                    pq_id: auth.server_pq_id(),
+                    routing_id: Some(routing_id),
                     key: auth.mint_pairing_key().await,
                 };
                 Ok(link.to_string())
@@ -358,13 +369,13 @@ where
         Request::IrohRevoke(call) => {
             respond(writer, call, |IrohRevoke { endpoint_id }| async move {
                 let auth = iroh_auth;
-                let pq_id = pq_identity(&endpoint_id)?;
+                let endpoint_id = iroh_endpoint(&endpoint_id)?;
                 // Whatever the endpoint was approved as.
-                let client = auth.revoke(pq_id).await;
-                let host = rho_agent_types::EndpointId(*pq_id.as_bytes());
+                let client = auth.revoke(endpoint_id).await;
+                let host = rho_agent_types::EndpointId(*endpoint_id.as_bytes());
                 let host = services.pool.gccp_revoke(host).await;
                 anyhow::ensure!(client || host, "this iroh endpoint is not approved");
-                Ok(pq_id.to_z32())
+                Ok(endpoint_id.to_z32())
             })
             .await
         }
@@ -375,10 +386,10 @@ where
                     .await
                     .into_iter()
                     .map(|client| IrohDevice {
-                        endpoint_id: client.pq_id.to_z32(),
+                        endpoint_id: client.endpoint_id.to_z32(),
                         name: client.name,
                         trusted_at_unix_secs: client.trusted_at_unix_secs,
-                        asking: client.pq_id == caller,
+                        asking: client.endpoint_id == caller,
                     })
                     .collect())
             })
@@ -396,12 +407,9 @@ where
             respond(writer, call, |GccpList| async move {
                 let pool = &services.pool;
                 Ok(GccpState {
-                    endpoint: pool.gccp_endpoint().map(|pq| {
-                        format!(
-                            "{}.{pq}",
-                            rho_agent_types::EndpointId(*iroh_auth.server_endpoint_id().as_bytes())
-                        )
-                    }),
+                    endpoint: pool
+                        .gccp_endpoint()
+                        .map(|ep| format!("{ep}.{}", routing_id.to_z32())),
                     hosts: pool
                         .gccp_hosts()
                         .into_iter()
@@ -425,11 +433,17 @@ where
         }
         Request::GccpApprove(call) => {
             respond(writer, call, |GccpApprove { endpoint, name }| async move {
-                let (routing, pq_id) = gccp_peer(&endpoint)?;
-                services.pool.gccp_approve(pq_id, &name).await?;
-                let mut write = services.db.write().await;
-                rho_iroh_auth::gccp_hosts::set_route(&mut write, &pq_id.0, routing.as_bytes());
-                write.commit();
+                let (endpoint_id, peer_routing) = gccp_peer(&endpoint)?;
+                services.pool.gccp_approve(endpoint_id, &name).await?;
+                if let Some(peer_routing) = peer_routing {
+                    let mut write = services.db.write().await;
+                    rho_iroh_auth::gccp_hosts::set_route(
+                        &mut write,
+                        &endpoint_id.0,
+                        peer_routing.as_bytes(),
+                    );
+                    write.commit();
+                }
                 Ok(())
             })
             .await
@@ -460,33 +474,31 @@ where
     }
 }
 
-/// A post-quantum GCCP harness address as printed by `rho gccp list`:
-/// `<routing-id>.<pq-id>`, where both halves are 52-char z-base-32.
-fn gccp_peer(text: &str) -> anyhow::Result<(iroh::EndpointId, rho_agent_types::EndpointId)> {
-    let (routing, pq) = text.split_once('.').ok_or_else(|| {
-        anyhow::anyhow!(
-            "GCCP host must include both routing and post-quantum identity: <routing-id>.<pq-id>"
-        )
-    })?;
-    let routing = iroh_endpoint(routing)?;
-    let pq = pq_identity(pq)?;
-    Ok((routing, rho_agent_types::EndpointId(*pq.as_bytes())))
+/// A GCCP harness address: `<mldsa-endpoint-id>[.<ed25519-route-id>]`, where
+/// the ML-DSA-65 endpoint ID is primary and the optional relay routing ID is
+/// used only for n0 public relay / `dns.iroh.link` discovery.
+fn gccp_peer(text: &str) -> anyhow::Result<(rho_agent_types::EndpointId, Option<iroh::RelayId>)> {
+    let (ep_text, route_text) = match text.split_once('.') {
+        Some((ep, route)) => (ep, Some(route)),
+        None => (text, None),
+    };
+    let endpoint = iroh_endpoint(ep_text)?;
+    let route = route_text
+        .map(|s| {
+            iroh::RelayId::from_z32(s)
+                .map_err(|error| anyhow::anyhow!("invalid relay routing id: {error}"))
+        })
+        .transpose()?;
+    Ok((rho_agent_types::EndpointId(*endpoint.as_bytes()), route))
 }
 
-/// A post-quantum ML-DSA-65 identity id in z-base-32.
-fn pq_identity(text: &str) -> anyhow::Result<iroh::tls::PqIdentityId> {
-    text.parse::<iroh::tls::PqIdentityId>()
-        .map_err(|error| anyhow::anyhow!("invalid post-quantum identity id: {error}"))
-}
-
-/// An iroh routing endpoint id as the user gives it, in the one text form rho
-/// uses ([`rho_agent_types::EndpointId`]).
+/// An iroh post-quantum ML-DSA-65 endpoint id as the user gives it, in the one
+/// text form rho uses ([`rho_agent_types::EndpointId`]).
 fn iroh_endpoint(text: &str) -> anyhow::Result<iroh::EndpointId> {
     let endpoint: rho_agent_types::EndpointId = text
         .parse()
         .map_err(|error| anyhow::anyhow!("invalid iroh endpoint id: {error}"))?;
-    iroh::EndpointId::from_bytes(&endpoint.0)
-        .with_context(|| format!("invalid iroh endpoint id: {text} is no public key"))
+    Ok(iroh::EndpointId::from_bytes(&endpoint.0))
 }
 
 fn install_platform_secrets(
@@ -617,9 +629,8 @@ mod main_push_tests {
         let auth = rho_iroh_auth::IrohAuth::new(
             rho_db::RhoDb::in_memory(),
             iroh::SecretKey::generate().public(),
-            iroh::tls::PqSecretKey::generate().id(),
         );
-        let tool = iroh::tls::PqSecretKey::generate().id();
+        let tool = iroh::SecretKey::generate().public();
         auth.trust_in_memory(tool).await;
         assert!(!may_grant(&auth, tool, ClientOrigin::ThisMachine).await);
         assert!(may_grant(&auth, tool, ClientOrigin::Network).await);

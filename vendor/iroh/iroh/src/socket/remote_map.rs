@@ -7,7 +7,7 @@ use std::{
     task::{Context, Poll, Waker, ready},
 };
 
-use iroh_base::{CustomAddr, EndpointAddr, EndpointId, RelayUrl};
+use iroh_base::{CustomAddr, EndpointAddr, EndpointId, RelayId, RelayUrl};
 use n0_future::task::JoinSet;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -76,7 +76,7 @@ pub(crate) struct MappedAddrs {
     /// The mapping between [`EndpointId`]s and [`EndpointIdMappedAddr`]s.
     pub(super) endpoint_addrs: AddrMap<EndpointId, EndpointIdMappedAddr>,
     /// The mapping between endpoints via a relay and their [`RelayMappedAddr`]s.
-    pub(super) relay_addrs: AddrMap<(RelayUrl, EndpointId), RelayMappedAddr>,
+    pub(super) relay_addrs: AddrMap<(RelayUrl, RelayId), RelayMappedAddr>,
     /// The mapping between custom transport addresses and their [`CustomMappedAddr`]s.
     pub(super) custom_addrs: AddrMap<CustomAddr, CustomMappedAddr>,
 }
@@ -105,9 +105,9 @@ impl MappedAddrs {
     pub(crate) fn to_mapped_tuple(&self, four_tuple: &transports::FourTuple) -> noq::FourTuple {
         let (remote, local) = match four_tuple {
             transports::FourTuple::Ip { remote, local } => (*remote, *local),
-            transports::FourTuple::Relay { url, endpoint_id } => (
+            transports::FourTuple::Relay { url, relay_id } => (
                 self.relay_addrs
-                    .get(&(url.clone(), *endpoint_id))
+                    .get(&(url.clone(), *relay_id))
                     .private_socket_addr(),
                 None,
             ),
@@ -137,7 +137,7 @@ impl MappedAddrs {
 /// Returns `None` for [`MultipathMappedAddr::Mixed`] addresses or unknown mapped addresses.
 fn to_transport_addr(
     addr: impl Into<MultipathMappedAddr>,
-    relay_addrs: &AddrMap<(RelayUrl, EndpointId), RelayMappedAddr>,
+    relay_addrs: &AddrMap<(RelayUrl, RelayId), RelayMappedAddr>,
     custom_addrs: &AddrMap<CustomAddr, CustomMappedAddr>,
 ) -> Option<transports::Addr> {
     match addr.into() {
@@ -278,7 +278,7 @@ impl RemoteMap {
     /// Removes an actor sender if `leftover_msgs` is empty, or restarts the actor otherwise.
     fn remove_or_restart_actor(
         &mut self,
-        remote_id: iroh_base::PublicKey,
+        remote_id: EndpointId,
         leftover_msgs: Vec<RemoteStateMessage>,
     ) -> bool {
         if leftover_msgs.is_empty() {

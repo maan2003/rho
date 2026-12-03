@@ -397,7 +397,7 @@ pub(crate) enum IrohCommand {
         #[arg(long, value_enum)]
         role: IrohRole,
         /// For a client, the enrollment code it displays. For a GCCP host,
-        /// its `<routing-id>.<pq-id>` as its own `rho gccp list` prints it.
+        /// its `<endpoint-id>.<route-id>` as its own `rho gccp list` prints it.
         id: String,
         /// For a GCCP host, what you and your agents will know it by.
         name: Option<String>,

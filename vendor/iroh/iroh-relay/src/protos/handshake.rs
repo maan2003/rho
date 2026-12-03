@@ -32,8 +32,8 @@ use data_encoding::BASE32HEX_NOPAD as HEX;
 #[cfg(not(wasm_browser))]
 use http::HeaderValue;
 #[cfg(feature = "server")]
-use iroh_base::Signature;
-use iroh_base::{PublicKey, SecretKey};
+use iroh_base::RelaySignature as Signature;
+use iroh_base::{RelayPublicKey as PublicKey, RelaySecretKey as SecretKey};
 use n0_error::{AnyError, anyerr, e, ensure, stack_error};
 use n0_future::{SinkExt, TryStreamExt};
 #[cfg(feature = "server")]
@@ -606,7 +606,7 @@ fn deserialize_frame<F: Frame + serde::de::DeserializeOwned>(frame: Bytes) -> Re
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use bytes::BytesMut;
-    use iroh_base::{PublicKey, SecretKey};
+    use iroh_base::{RelayPublicKey as PublicKey, RelaySecretKey as SecretKey};
     use n0_error::{AnyError, Result, StackResultExt, StdResultExt};
     use n0_future::{Sink, SinkExt, Stream, TryStreamExt};
     use n0_tracing_test::traced_test;

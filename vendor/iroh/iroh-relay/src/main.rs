@@ -12,7 +12,7 @@ use std::{
 
 use clap::Parser;
 use http::StatusCode;
-use iroh_base::EndpointId;
+use iroh_base::RelayId as EndpointId;
 use iroh_relay::{
     defaults::{
         DEFAULT_HTTP_PORT, DEFAULT_HTTPS_PORT, DEFAULT_METRICS_PORT, DEFAULT_RELAY_QUIC_PORT,
@@ -784,7 +784,7 @@ async fn build_relay_config(cfg: Config) -> Result<relay::ServerConfig> {
 mod tests {
     use std::num::NonZeroU32;
 
-    use iroh_base::SecretKey;
+    use iroh_base::RelaySecretKey as SecretKey;
     use n0_error::Result;
     use rand::{RngExt, SeedableRng};
     use rand_chacha::ChaCha8Rng;

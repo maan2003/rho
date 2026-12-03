@@ -6,7 +6,7 @@ use std::{
     task::Poll,
 };
 
-use iroh_base::{EndpointId, TransportAddr};
+use iroh_base::{EndpointId, RelayId, TransportAddr};
 use n0_error::StackResultExt;
 use n0_future::{
     FuturesUnordered, FuturesUnorderedBounded, MaybeFuture, MergeUnbounded, Stream, StreamExt,
@@ -112,8 +112,10 @@ pub(super) struct RemoteStateActor {
 
 /// State of the [`RemoteStateActor`] and hooks into the rest of the remote endpoint.
 struct State {
-    /// The endpoint ID of the remote endpoint.
+    /// The post-quantum endpoint ID of the remote endpoint.
     endpoint_id: EndpointId,
+    /// Optional Ed25519 relay routing ID of the remote endpoint (used for n0 DNS/pkarr lookup).
+    relay_id: Option<RelayId>,
 
     // Hooks into the rest of the Socket.
     //
@@ -188,6 +190,7 @@ impl RemoteStateActor {
             connections: FxHashMap::default(),
             state: State {
                 endpoint_id,
+                relay_id: None,
                 metrics: metrics.clone(),
                 local_direct_addrs,
                 mapped_addrs,
@@ -872,7 +875,15 @@ impl State {
         addrs: BTreeSet<TransportAddr>,
         tx: oneshot::Sender<Result<(), AddressLookupFailed>>,
     ) {
-        let addrs = to_transports_addr(self.endpoint_id, addrs);
+        for addr in &addrs {
+            match addr {
+                TransportAddr::Relay(_, relay_id) | TransportAddr::RelayRouting(relay_id) => {
+                    self.relay_id = Some(*relay_id);
+                }
+                _ => {}
+            }
+        }
+        let addrs = to_transports_addr(addrs);
         self.paths.insert_multiple(addrs, Source::App);
         self.paths.resolve_remote(tx);
         // Start Address Lookup if we have no selected path.
@@ -887,7 +898,9 @@ impl State {
         if self.selected_path.is_some() || self.address_lookup_stream.is_some() {
             return;
         }
-        let stream = self.address_lookup.resolve(self.endpoint_id);
+        let stream = self
+            .address_lookup
+            .resolve_with_relay(self.endpoint_id, self.relay_id);
         let stream = stream.filter_map(|item| match item {
             // We don't care about errors from individual services, we just continue.
             // Individual errors are buffered into the final error by `AddressLookupServices::resolve`,
@@ -931,8 +944,7 @@ impl State {
                     let source = Source::AddressLookup {
                         name: item.provenance().to_string(),
                     };
-                    let addrs =
-                        to_transports_addr(self.endpoint_id, item.into_endpoint_addr().addrs);
+                    let addrs = to_transports_addr(item.into_endpoint_addr().addrs);
                     self.paths.insert_multiple(addrs, source);
                 }
             }
@@ -1538,13 +1550,15 @@ impl Future for OnClosed {
     }
 }
 
-/// Converts an iterator of [`TransportAddr'] into an iterator of [`transports::Addr`].
+/// Converts an iterator of [`TransportAddr`] into an iterator of [`transports::Addr`].
 fn to_transports_addr(
-    endpoint_id: EndpointId,
     addrs: impl IntoIterator<Item = TransportAddr>,
 ) -> impl Iterator<Item = transports::Addr> {
     addrs.into_iter().filter_map(move |addr| match addr {
-        TransportAddr::Relay(relay_url) => Some(transports::Addr::from((relay_url, endpoint_id))),
+        TransportAddr::Relay(relay_url, relay_id) => {
+            Some(transports::Addr::from((relay_url, relay_id)))
+        }
+        TransportAddr::RelayRouting(_) => None,
         TransportAddr::Ip(sockaddr) => Some(transports::Addr::from(sockaddr)),
         TransportAddr::Custom(custom_addr) => Some(transports::Addr::from(custom_addr)),
         _ => {

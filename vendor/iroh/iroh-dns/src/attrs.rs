@@ -11,7 +11,7 @@
 
 use std::{collections::BTreeMap, fmt::Display, hash::Hash, str::FromStr};
 
-use iroh_base::{EndpointId, SecretKey};
+use iroh_base::{RelayId, RelaySecretKey};
 use n0_error::{e, stack_error};
 
 use crate::pkarr;
@@ -51,11 +51,11 @@ pub enum ParseError {
     DecodingError { source: iroh_base::KeyParsingError },
 }
 
-/// Parses a [`EndpointId`] from iroh DNS name.
+/// Parses a [`RelayId`] from an iroh DNS name.
 ///
 /// Takes a DNS name and expects the first label to be [`IROH_TXT_NAME`] and the second
-/// label to be a z32 encoded [`EndpointId`]. Ignores subsequent labels.
-fn endpoint_id_from_txt_name(name: &str) -> Result<EndpointId, ParseError> {
+/// label to be a z32 encoded [`RelayId`]. Ignores subsequent labels.
+fn relay_id_from_txt_name(name: &str) -> Result<RelayId, ParseError> {
     let num_labels = name.split(".").count();
     if num_labels < 2 {
         return Err(e!(ParseError::NumLabels { num_labels }));
@@ -68,8 +68,8 @@ fn endpoint_id_from_txt_name(name: &str) -> Result<EndpointId, ParseError> {
         }));
     }
     let label = labels.next().expect("checked above");
-    let endpoint_id = EndpointId::from_z32(label)?;
-    Ok(endpoint_id)
+    let relay_id = RelayId::from_z32(label)?;
+    Ok(relay_id)
 }
 
 /// The attributes supported by iroh for [`IROH_TXT_NAME`] DNS resource records.
@@ -95,26 +95,26 @@ pub(crate) enum IrohAttr {
 /// [`Display`].
 #[derive(Debug)]
 pub(crate) struct TxtAttrs<T> {
-    endpoint_id: EndpointId,
+    relay_id: RelayId,
     attrs: BTreeMap<T, Vec<String>>,
 }
 
 impl<T: FromStr + Display + Hash + Ord> TxtAttrs<T> {
-    /// Creates [`TxtAttrs`] from an endpoint id and an iterator of key-value pairs.
+    /// Creates [`TxtAttrs`] from a relay id and an iterator of key-value pairs.
     pub(crate) fn from_parts(
-        endpoint_id: EndpointId,
+        relay_id: RelayId,
         pairs: impl Iterator<Item = (T, String)>,
     ) -> Self {
         let mut attrs: BTreeMap<T, Vec<String>> = BTreeMap::new();
         for (k, v) in pairs {
             attrs.entry(k).or_default().push(v);
         }
-        Self { attrs, endpoint_id }
+        Self { attrs, relay_id }
     }
 
-    /// Creates [`TxtAttrs`] from an endpoint id and an iterator of "{key}={value}" strings.
+    /// Creates [`TxtAttrs`] from a relay id and an iterator of "{key}={value}" strings.
     fn from_strings(
-        endpoint_id: EndpointId,
+        relay_id: RelayId,
         strings: impl Iterator<Item = String>,
     ) -> Result<Self, ParseError> {
         let mut attrs: BTreeMap<T, Vec<String>> = BTreeMap::new();
@@ -130,7 +130,7 @@ impl<T: FromStr + Display + Hash + Ord> TxtAttrs<T> {
             })?;
             attrs.entry(attr).or_default().push(value.to_string());
         }
-        Ok(Self { attrs, endpoint_id })
+        Ok(Self { attrs, relay_id })
     }
 
     /// Returns the parsed attributes.
@@ -138,9 +138,9 @@ impl<T: FromStr + Display + Hash + Ord> TxtAttrs<T> {
         &self.attrs
     }
 
-    /// Returns the endpoint id.
-    pub(crate) fn endpoint_id(&self) -> EndpointId {
-        self.endpoint_id
+    /// Returns the relay routing id.
+    pub(crate) fn relay_id(&self) -> RelayId {
+        self.relay_id
     }
 
     /// Parses TXT record lookup results.
@@ -151,19 +151,18 @@ impl<T: FromStr + Display + Hash + Ord> TxtAttrs<T> {
         name: String,
         lookup: impl Iterator<Item = impl Display>,
     ) -> Result<Self, ParseError> {
-        let queried_endpoint_id = endpoint_id_from_txt_name(&name)?;
+        let queried_relay_id = relay_id_from_txt_name(&name)?;
         let strings = lookup.map(|record| record.to_string());
-        Self::from_strings(queried_endpoint_id, strings)
+        Self::from_strings(queried_relay_id, strings)
     }
 
     /// Parses a [`pkarr::SignedPacket`].
     pub(crate) fn from_pkarr_signed_packet(
         packet: &pkarr::SignedPacket,
     ) -> Result<Self, ParseError> {
-        let pubkey = packet.public_key();
-        let endpoint_id = EndpointId::from_bytes(pubkey.as_bytes()).expect("valid key");
+        let relay_id = packet.public_key();
         let txt_strs = packet.txt_records(IROH_TXT_NAME);
-        Self::from_strings(endpoint_id, txt_strs.into_iter())
+        Self::from_strings(relay_id, txt_strs.into_iter())
     }
 
     /// Converts to `{key}={value}` strings.
@@ -175,10 +174,10 @@ impl<T: FromStr + Display + Hash + Ord> TxtAttrs<T> {
 
     /// Creates a [`pkarr::SignedPacket`]
     ///
-    /// This constructs a DNS packet and signs it with a [`SecretKey`].
+    /// This constructs a DNS packet and signs it with a [`RelaySecretKey`].
     pub(crate) fn to_pkarr_signed_packet(
         &self,
-        secret_key: &SecretKey,
+        secret_key: &RelaySecretKey,
         ttl: u32,
     ) -> Result<pkarr::SignedPacket, EncodingError> {
         let signed_packet = pkarr::SignedPacket::from_txt_strings(

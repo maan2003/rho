@@ -15,7 +15,8 @@ use std::{collections::BTreeSet, net::SocketAddr, pin::Pin, sync::Arc};
 
 #[cfg(not(wasm_browser))]
 use ipnet::{Ipv4Net, Ipv6Net};
-use iroh_base::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
+use iroh_base::{EndpointAddr, EndpointId, RelayId, RelaySecretKey, RelayUrl, TransportAddr};
+use crate::SecretKey;
 use iroh_relay::{RelayConfig, RelayMap, tls::CaTlsConfig};
 #[cfg(not(wasm_browser))]
 use n0_error::bail;
@@ -130,8 +131,7 @@ pub use crate::{net_report::NetReportConfig, portmapper::PortmapperConfig};
 #[derive(Debug)]
 pub struct Builder {
     secret_key: Option<SecretKey>,
-    #[cfg(feature = "tls-aws-lc-rs")]
-    pq_identity_key: Option<crate::tls::PqSecretKey>,
+    routing_key: Option<RelaySecretKey>,
     alpn_protocols: Vec<Vec<u8>>,
     transport_config: QuicTransportConfig,
     keylog: bool,
@@ -202,8 +202,7 @@ impl Builder {
 
         Self {
             secret_key: Default::default(),
-            #[cfg(feature = "tls-aws-lc-rs")]
-            pq_identity_key: None,
+            routing_key: None,
             alpn_protocols: Default::default(),
             transport_config: QuicTransportConfig::default(),
             keylog: Default::default(),
@@ -230,6 +229,9 @@ impl Builder {
     /// Binds the endpoint.
     pub async fn bind(self) -> Result<Endpoint, BindError> {
         let secret_key = self.secret_key.unwrap_or_else(SecretKey::generate);
+        let routing_key = self
+            .routing_key
+            .unwrap_or_else(|| secret_key.derive_routing_key());
 
         let crypto_provider = self
             .crypto_provider
@@ -243,33 +245,12 @@ impl Builder {
         let span = info_span!("endpoint", id = %secret_key.public().fmt_short());
         let _guard = span.enter();
 
-        let tls_config = {
-            #[cfg(feature = "tls-aws-lc-rs")]
-            {
-                match self.pq_identity_key {
-                    Some(pq_key) => {
-                        tls::TlsConfig::new_pq(secret_key.clone(), pq_key, self.max_tls_tickets)
-                    }
-                    None => tls::TlsConfig::new(
-                        secret_key.clone(),
-                        self.max_tls_tickets,
-                        crypto_provider.clone(),
-                    ),
-                }
-            }
-            #[cfg(not(feature = "tls-aws-lc-rs"))]
-            {
-                tls::TlsConfig::new(
-                    secret_key.clone(),
-                    self.max_tls_tickets,
-                    crypto_provider.clone(),
-                )
-            }
-        };
+        let tls_config = tls::TlsConfig::new(secret_key.clone());
         let static_config = StaticConfig {
             server_config: tls_config.make_server_config(self.keylog)?,
             client_config: tls_config.make_client_config(self.keylog)?,
             tls_config,
+            routing_key: routing_key.clone(),
             transport_config: self.transport_config.clone(),
             token_key,
             token_store: Arc::new(noq::TokenMemoryCache::default()),
@@ -295,6 +276,7 @@ impl Builder {
         let sock_opts = socket::Options {
             transports: self.transports,
             secret_key,
+            routing_key,
             address_lookup_user_data: self.address_lookup_user_data,
             proxy_url: self.proxy_url,
             #[cfg(not(wasm_browser))]
@@ -555,15 +537,14 @@ impl Builder {
         self
     }
 
-    /// Sets an ML-DSA-65 TLS identity key for peer-to-peer QUIC connections.
+    /// Overrides the Ed25519 routing key used strictly for n0 relay registration
+    /// and `pkarr` publishing.
     ///
-    /// When set, peer-to-peer QUIC/TLS 1.3 handshakes authenticate strictly with
-    /// ML-DSA-65 and establish keys strictly with `X25519MLKEM768` (zero classical
-    /// 256-bit ECC fallback), while [`Self::secret_key`] remains the endpoint's
-    /// Ed25519 routing locator for relays and address lookup.
-    #[cfg(feature = "tls-aws-lc-rs")]
-    pub fn pq_identity_key(mut self, key: crate::tls::PqSecretKey) -> Self {
-        self.pq_identity_key = Some(key);
+    /// By default this is deterministically derived from [`Self::secret_key`] via
+    /// [`SecretKey::derive_routing_key`]. Most callers do not need to set this unless
+    /// rotating the relay routing locator independently of the ML-DSA-65 identity.
+    pub fn routing_key(mut self, key: RelaySecretKey) -> Self {
+        self.routing_key = Some(key);
         self
     }
 
@@ -970,9 +951,6 @@ pub enum ConnectWithOptsError {
     EndpointClosed,
     #[error("Invalid ALPN")]
     InvalidAlpn,
-    #[cfg(feature = "tls-aws-lc-rs")]
-    #[error("Connecting from a post-quantum endpoint requires ConnectOptions::with_expected_pq_id")]
-    MissingPqIdentity,
 }
 
 #[allow(missing_docs)]
@@ -1198,23 +1176,7 @@ impl Endpoint {
             .create_client_config(alpn_protocols, transport_config.clone());
 
         let dest_addr = mapped_addr.private_socket_addr();
-        let server_name = {
-            #[cfg(feature = "tls-aws-lc-rs")]
-            {
-                if self.pq_id().is_some() {
-                    let expected_pq = options
-                        .expected_pq_id
-                        .ok_or_else(|| e!(ConnectWithOptsError::MissingPqIdentity))?;
-                    tls::name::encode_bytes(expected_pq.as_bytes())
-                } else {
-                    tls::name::encode(endpoint_id)
-                }
-            }
-            #[cfg(not(feature = "tls-aws-lc-rs"))]
-            {
-                tls::name::encode(endpoint_id)
-            }
-        };
+        let server_name = tls::name::encode(endpoint_id);
         let connect =
             self.inner
                 .noq_endpoint()
@@ -1240,28 +1202,29 @@ impl Endpoint {
 
     // # Getter methods for properties of this Endpoint itself.
 
-    /// Returns the secret_key of this endpoint.
+    /// Returns the post-quantum ML-DSA-65 [`SecretKey`] of this endpoint.
     pub fn secret_key(&self) -> &SecretKey {
         &self.inner.static_config.tls_config.secret_key
     }
 
-    /// Returns the endpoint id of this endpoint.
+    /// Returns the post-quantum ML-DSA-65 [`EndpointId`] of this endpoint.
     ///
-    /// This ID is the unique addressing information of this endpoint and other peers must know
-    /// it to be able to connect to this endpoint.
+    /// This ID is the primary identity of this endpoint and all peer-to-peer
+    /// QUIC/TLS 1.3 connections authenticate against it.
     pub fn id(&self) -> EndpointId {
         self.inner.static_config.tls_config.secret_key.public()
     }
 
-    /// Returns this endpoint's post-quantum ML-DSA-65 TLS identity id, if configured.
-    #[cfg(feature = "tls-aws-lc-rs")]
-    pub fn pq_id(&self) -> Option<crate::tls::PqIdentityId> {
-        self.inner
-            .static_config
-            .tls_config
-            .pq_key
-            .as_ref()
-            .map(crate::tls::PqSecretKey::id)
+    /// Returns the Ed25519 [`RelaySecretKey`] used solely for n0 relay registration
+    /// and `pkarr` publishing.
+    pub fn routing_key(&self) -> &RelaySecretKey {
+        &self.inner.static_config.routing_key
+    }
+
+    /// Returns the Ed25519 [`RelayId`] used solely for n0 relay slot addressing
+    /// and `pkarr` (`dns.iroh.link`) lookup.
+    pub fn routing_id(&self) -> RelayId {
+        self.inner.static_config.routing_key.public()
     }
 
     /// Returns the current [`EndpointAddr`].
@@ -1354,13 +1317,14 @@ impl Endpoint {
         let watch_addrs = self.inner.ip_addrs();
         let watch_relay = self.inner.home_relay();
         let endpoint_id = self.id();
+        let routing_id = self.routing_id();
 
         watch_addrs.or(watch_relay).map(move |(addrs, relays)| {
             EndpointAddr::from_parts(
                 endpoint_id,
                 relays
                     .into_iter()
-                    .map(TransportAddr::Relay)
+                    .map(move |url| TransportAddr::Relay(url, routing_id))
                     .chain(addrs.into_iter().map(|x| TransportAddr::Ip(x.addr))),
             )
         })
@@ -1383,8 +1347,14 @@ impl Endpoint {
         // of connecting to us.
         let watch_relay = self.inner.home_relay();
         let endpoint_id = self.id();
+        let routing_id = self.routing_id();
         watch_relay.map(move |mut relays| {
-            EndpointAddr::from_parts(endpoint_id, relays.into_iter().map(TransportAddr::Relay))
+            EndpointAddr::from_parts(
+                endpoint_id,
+                relays
+                    .into_iter()
+                    .map(move |url| TransportAddr::Relay(url, routing_id)),
+            )
         })
     }
 
@@ -1856,8 +1826,6 @@ impl Endpoint {
 pub struct ConnectOptions {
     transport_config: Option<QuicTransportConfig>,
     additional_alpns: Vec<Vec<u8>>,
-    #[cfg(feature = "tls-aws-lc-rs")]
-    expected_pq_id: Option<crate::tls::PqIdentityId>,
 }
 
 impl ConnectOptions {
@@ -1897,15 +1865,6 @@ impl ConnectOptions {
     /// [ALPN]: https://en.wikipedia.org/wiki/Application-Layer_Protocol_Negotiation
     pub fn with_additional_alpns(mut self, alpns: Vec<Vec<u8>>) -> Self {
         self.additional_alpns = alpns;
-        self
-    }
-
-    /// Pins the remote peer's expected post-quantum ML-DSA-65 TLS identity.
-    ///
-    /// Required when dialing from an endpoint configured with [`Builder::pq_identity_key`].
-    #[cfg(feature = "tls-aws-lc-rs")]
-    pub fn with_expected_pq_id(mut self, id: crate::tls::PqIdentityId) -> Self {
-        self.expected_pq_id = Some(id);
         self
     }
 }
@@ -2149,7 +2108,8 @@ mod tests {
     };
 
     use assert_matches::assert_matches;
-    use iroh_base::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
+    use iroh_base::{EndpointAddr, EndpointId, RelayId, RelaySecretKey, RelayUrl, TransportAddr};
+    use crate::SecretKey;
     use iroh_dns::endpoint_info::UserData;
     use iroh_relay::{RelayConfig, RelayQuicConfig, server::Access, tls::CaTlsConfig};
     use n0_error::{AnyError as Error, Result, StdResultExt};
