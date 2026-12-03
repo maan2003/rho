@@ -6,6 +6,7 @@ use webpki_types::CertificateDer;
 #[derive(Debug)]
 pub(super) struct ResolveRawPublicKeyCert {
     key: Arc<rustls::sign::CertifiedKey>,
+    raw_public_keys: bool,
 }
 
 impl ResolveRawPublicKeyCert {
@@ -19,7 +20,35 @@ impl ResolveRawPublicKeyCert {
 
         let key = Arc::new(certified_key);
 
-        Self { key }
+        Self {
+            key,
+            raw_public_keys: true,
+        }
+    }
+
+    /// Resolves a two-entry certificate chain `[ml_dsa_65_spki, routing_endpoint_id_32b]`
+    /// signed with ML-DSA-65. Both entries are covered by the TLS 1.3 `CertificateVerify`
+    /// transcript signature, binding the peer's routing locator to its ML-DSA-65 identity.
+    #[cfg(feature = "tls-aws-lc-rs")]
+    pub(super) fn new_pq(
+        routing_secret: &SecretKey,
+        pq_key: &super::pq::PqSecretKey,
+        crypto_provider: &rustls::crypto::CryptoProvider,
+    ) -> Self {
+        let signing_key = crypto_provider
+            .key_provider
+            .load_private_key(webpki_types::PrivateKeyDer::Pkcs8(
+                pq_key.pkcs8().to_vec().into(),
+            ))
+            .expect("aws-lc-rs crypto provider supports ML-DSA-65 PKCS#8 keys");
+        let spki_cert = CertificateDer::from(pq_key.spki().to_vec());
+        let routing_cert = CertificateDer::from(routing_secret.public().as_bytes().to_vec());
+        let certified_key =
+            rustls::sign::CertifiedKey::new(vec![spki_cert, routing_cert], signing_key);
+        Self {
+            key: Arc::new(certified_key),
+            raw_public_keys: false,
+        }
     }
 }
 
@@ -33,7 +62,7 @@ impl rustls::client::ResolvesClientCert for ResolveRawPublicKeyCert {
     }
 
     fn only_raw_public_keys(&self) -> bool {
-        true
+        self.raw_public_keys
     }
 
     fn has_certs(&self) -> bool {
@@ -50,7 +79,7 @@ impl rustls::server::ResolvesServerCert for ResolveRawPublicKeyCert {
     }
 
     fn only_raw_public_keys(&self) -> bool {
-        true
+        self.raw_public_keys
     }
 }
 

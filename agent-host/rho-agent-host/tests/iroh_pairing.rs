@@ -18,24 +18,35 @@ impl Drop for Child {
 
 async fn auth(
     host: iroh::EndpointId,
+    host_pq: iroh::tls::PqIdentityId,
     client: &iroh::Endpoint,
     pairing: Option<&rho_iroh_auth::PairingKey>,
 ) -> Result<ClientAuthResult> {
-    Ok(dial(host, client, pairing).await?.1)
+    Ok(dial(host, host_pq, client, pairing).await?.1)
 }
 
 async fn dial(
     host: iroh::EndpointId,
+    host_pq: iroh::tls::PqIdentityId,
     client: &iroh::Endpoint,
     pairing: Option<&rho_iroh_auth::PairingKey>,
 ) -> Result<(iroh::endpoint::Connection, ClientAuthResult)> {
     let connection = tokio::time::timeout(
         Duration::from_secs(40),
-        client.connect(host, rho_rpc::protocol::IROH_ALPN),
+        client
+            .connect_with_opts(
+                host,
+                rho_rpc::protocol::IROH_ALPN,
+                iroh::endpoint::ConnectOptions::new().with_expected_pq_id(host_pq),
+            )
+            .await?,
     )
     .await
     .context("connect timed out")??;
-    let result = rho_rpc::authenticate_iroh_client(&connection, client.id(), pairing).await?;
+    let client_pq = client
+        .pq_id()
+        .context("client endpoint has no ML-DSA-65 identity")?;
+    let result = rho_rpc::authenticate_iroh_client(&connection, client_pq, pairing).await?;
     Ok((connection, result))
 }
 
@@ -55,7 +66,7 @@ async fn call_over<C: rho_rpc::protocol::Call>(
 }
 
 fn endpoint_text(endpoint: &iroh::Endpoint) -> String {
-    rho_agent_types::EndpointId(*endpoint.id().as_bytes()).to_string()
+    endpoint.pq_id().expect("ML-DSA-65 identity").to_z32()
 }
 
 async fn pair(paths: &rho_rpc::protocol::RuntimePaths) -> Result<(PairingLink, iroh::Endpoint)> {
@@ -64,7 +75,10 @@ async fn pair(paths: &rho_rpc::protocol::RuntimePaths) -> Result<(PairingLink, i
         .parse()
         .map_err(anyhow::Error::msg)?;
     let device = rho_rpc::bind_ephemeral_iroh_client().await?;
-    ensure!(auth(link.endpoint_id, &device, Some(&link.key)).await? == ClientAuthResult::Approved);
+    ensure!(
+        auth(link.endpoint_id, link.pq_id, &device, Some(&link.key)).await?
+            == ClientAuthResult::Approved
+    );
     Ok((link, device))
 }
 
@@ -111,7 +125,7 @@ async fn a_pairing_link_trusts_the_first_client_for_good_and_no_other() -> Resul
     let stranger = rho_rpc::bind_ephemeral_iroh_client().await?;
     ensure!(
         matches!(
-            auth(link.endpoint_id, &stranger, None).await?,
+            auth(link.endpoint_id, link.pq_id, &stranger, None).await?,
             ClientAuthResult::EnrollmentRequired(_)
         ),
         "a client without the key is not trusted"
@@ -119,18 +133,19 @@ async fn a_pairing_link_trusts_the_first_client_for_good_and_no_other() -> Resul
 
     let paired = rho_rpc::bind_ephemeral_iroh_client().await?;
     ensure!(
-        auth(link.endpoint_id, &paired, Some(&link.key)).await? == ClientAuthResult::Approved,
+        auth(link.endpoint_id, link.pq_id, &paired, Some(&link.key)).await?
+            == ClientAuthResult::Approved,
         "the key trusts the client that shows it"
     );
     ensure!(
         matches!(
-            auth(link.endpoint_id, &stranger, Some(&link.key)).await?,
+            auth(link.endpoint_id, link.pq_id, &stranger, Some(&link.key)).await?,
             ClientAuthResult::EnrollmentRequired(_)
         ),
         "a spent key trusts nobody else"
     );
     ensure!(
-        auth(link.endpoint_id, &paired, None).await? == ClientAuthResult::Approved,
+        auth(link.endpoint_id, link.pq_id, &paired, None).await? == ClientAuthResult::Approved,
         "the paired client needs no key again"
     );
     Ok(())
@@ -143,7 +158,7 @@ async fn a_revoked_device_is_trusted_no_longer() -> Result<()> {
     let (link, laptop) = pair(&paths).await?;
     let (_, lost) = pair(&paths).await?;
 
-    let (connection, approved) = dial(link.endpoint_id, &laptop, None).await?;
+    let (connection, approved) = dial(link.endpoint_id, link.pq_id, &laptop, None).await?;
     ensure!(approved == ClientAuthResult::Approved);
     let mut listed = call_over(&connection, host::IrohDevices).await?;
     listed.sort_by_key(|device| !device.asking);
@@ -170,13 +185,13 @@ async fn a_revoked_device_is_trusted_no_longer() -> Result<()> {
     ensure!(revoked == endpoint_text(&lost));
     ensure!(
         matches!(
-            auth(link.endpoint_id, &lost, None).await?,
+            auth(link.endpoint_id, link.pq_id, &lost, None).await?,
             ClientAuthResult::EnrollmentRequired(_)
         ),
         "the lost device must enroll again"
     );
     ensure!(
-        auth(link.endpoint_id, &laptop, None).await? == ClientAuthResult::Approved,
+        auth(link.endpoint_id, link.pq_id, &laptop, None).await? == ClientAuthResult::Approved,
         "the device that revoked it is still trusted"
     );
     let left: Vec<_> = call_over(&connection, host::IrohDevices)

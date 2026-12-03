@@ -18,7 +18,18 @@ use zbus::zvariant::{OwnedValue, Value as BusValue};
 
 const RP_ID: &str = "gui.rho.dev";
 const SALT: &[u8; 32] = b"rho iroh identity v1 (32 bytes)!";
+const ROUTING_KEY_CONTEXT: &str = "rho 2026-12 iroh routing";
+const PQ_KEY_CONTEXT: &str = "rho 2026-12 iroh mldsa65";
 const IDENTITY: TableDefinition<(), Sen<Credential>> = TableDefinition::new("rho_fido_identity_v1");
+
+fn derive_keys(secret: &[u8; 32]) -> (iroh::SecretKey, iroh::tls::PqSecretKey) {
+    let routing = blake3::derive_key(ROUTING_KEY_CONTEXT, secret);
+    let pq = blake3::derive_key(PQ_KEY_CONTEXT, secret);
+    (
+        iroh::SecretKey::from_bytes(&routing),
+        iroh::tls::PqSecretKey::from_bytes(&pq),
+    )
+}
 static DB: OnceLock<RhoDb> = OnceLock::new();
 static ENDPOINT: tokio::sync::OnceCell<iroh::Endpoint> = tokio::sync::OnceCell::const_new();
 
@@ -70,7 +81,8 @@ pub async fn endpoint() -> anyhow::Result<iroh::Endpoint> {
             );
             let result = portal("GetCredential", &assertion_request(&credential)).await?;
             let secret = parse_assertion(&result)?;
-            rho_rpc::bind_iroh_client(iroh::SecretKey::from_bytes(&secret)).await
+            let (routing, pq) = derive_keys(&secret);
+            rho_rpc::bind_iroh_client(routing, pq).await
         })
         .await
         .cloned()
@@ -306,10 +318,11 @@ mod tests {
         );
         let bytes = [19_u8; 32];
         let response = json!({"clientExtensionResults":{"hmacGetSecret":{"output1": URL_SAFE_NO_PAD.encode(bytes)}}});
-        assert_eq!(
-            iroh::SecretKey::from_bytes(&parse_assertion(&response).unwrap()).public(),
-            iroh::SecretKey::from_bytes(&bytes).public()
-        );
+        let (routing, pq) = derive_keys(&parse_assertion(&response).unwrap());
+        let (expected_routing, expected_pq) = derive_keys(&bytes);
+        assert_eq!(routing.public(), expected_routing.public());
+        assert_eq!(pq.id(), expected_pq.id());
+        assert_ne!(routing.to_bytes(), pq.to_bytes());
         assert!(
             parse_assertion(
                 &json!({"clientExtensionResults":{"hmacGetSecret":{"output1":"AQID"}}})

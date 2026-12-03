@@ -130,6 +130,8 @@ pub use crate::{net_report::NetReportConfig, portmapper::PortmapperConfig};
 #[derive(Debug)]
 pub struct Builder {
     secret_key: Option<SecretKey>,
+    #[cfg(feature = "tls-aws-lc-rs")]
+    pq_identity_key: Option<crate::tls::PqSecretKey>,
     alpn_protocols: Vec<Vec<u8>>,
     transport_config: QuicTransportConfig,
     keylog: bool,
@@ -200,6 +202,8 @@ impl Builder {
 
         Self {
             secret_key: Default::default(),
+            #[cfg(feature = "tls-aws-lc-rs")]
+            pq_identity_key: None,
             alpn_protocols: Default::default(),
             transport_config: QuicTransportConfig::default(),
             keylog: Default::default(),
@@ -239,11 +243,29 @@ impl Builder {
         let span = info_span!("endpoint", id = %secret_key.public().fmt_short());
         let _guard = span.enter();
 
-        let tls_config = tls::TlsConfig::new(
-            secret_key.clone(),
-            self.max_tls_tickets,
-            crypto_provider.clone(),
-        );
+        let tls_config = {
+            #[cfg(feature = "tls-aws-lc-rs")]
+            {
+                match self.pq_identity_key {
+                    Some(pq_key) => {
+                        tls::TlsConfig::new_pq(secret_key.clone(), pq_key, self.max_tls_tickets)
+                    }
+                    None => tls::TlsConfig::new(
+                        secret_key.clone(),
+                        self.max_tls_tickets,
+                        crypto_provider.clone(),
+                    ),
+                }
+            }
+            #[cfg(not(feature = "tls-aws-lc-rs"))]
+            {
+                tls::TlsConfig::new(
+                    secret_key.clone(),
+                    self.max_tls_tickets,
+                    crypto_provider.clone(),
+                )
+            }
+        };
         let static_config = StaticConfig {
             server_config: tls_config.make_server_config(self.keylog)?,
             client_config: tls_config.make_client_config(self.keylog)?,
@@ -530,6 +552,18 @@ impl Builder {
     /// [`PublicKey`]: iroh_base::PublicKey
     pub fn secret_key(mut self, secret_key: SecretKey) -> Self {
         self.secret_key = Some(secret_key);
+        self
+    }
+
+    /// Sets an ML-DSA-65 TLS identity key for peer-to-peer QUIC connections.
+    ///
+    /// When set, peer-to-peer QUIC/TLS 1.3 handshakes authenticate strictly with
+    /// ML-DSA-65 and establish keys strictly with `X25519MLKEM768` (zero classical
+    /// 256-bit ECC fallback), while [`Self::secret_key`] remains the endpoint's
+    /// Ed25519 routing locator for relays and address lookup.
+    #[cfg(feature = "tls-aws-lc-rs")]
+    pub fn pq_identity_key(mut self, key: crate::tls::PqSecretKey) -> Self {
+        self.pq_identity_key = Some(key);
         self
     }
 
@@ -936,6 +970,9 @@ pub enum ConnectWithOptsError {
     EndpointClosed,
     #[error("Invalid ALPN")]
     InvalidAlpn,
+    #[cfg(feature = "tls-aws-lc-rs")]
+    #[error("Connecting from a post-quantum endpoint requires ConnectOptions::with_expected_pq_id")]
+    MissingPqIdentity,
 }
 
 #[allow(missing_docs)]
@@ -1161,11 +1198,27 @@ impl Endpoint {
             .create_client_config(alpn_protocols, transport_config.clone());
 
         let dest_addr = mapped_addr.private_socket_addr();
-        let server_name = &tls::name::encode(endpoint_id);
+        let server_name = {
+            #[cfg(feature = "tls-aws-lc-rs")]
+            {
+                if self.pq_id().is_some() {
+                    let expected_pq = options
+                        .expected_pq_id
+                        .ok_or_else(|| e!(ConnectWithOptsError::MissingPqIdentity))?;
+                    tls::name::encode_bytes(expected_pq.as_bytes())
+                } else {
+                    tls::name::encode(endpoint_id)
+                }
+            }
+            #[cfg(not(feature = "tls-aws-lc-rs"))]
+            {
+                tls::name::encode(endpoint_id)
+            }
+        };
         let connect =
             self.inner
                 .noq_endpoint()
-                .connect_with(client_config, dest_addr, server_name)?;
+                .connect_with(client_config, dest_addr, &server_name)?;
 
         Ok(Connecting::new(connect, self.clone(), endpoint_id))
     }
@@ -1198,6 +1251,17 @@ impl Endpoint {
     /// it to be able to connect to this endpoint.
     pub fn id(&self) -> EndpointId {
         self.inner.static_config.tls_config.secret_key.public()
+    }
+
+    /// Returns this endpoint's post-quantum ML-DSA-65 TLS identity id, if configured.
+    #[cfg(feature = "tls-aws-lc-rs")]
+    pub fn pq_id(&self) -> Option<crate::tls::PqIdentityId> {
+        self.inner
+            .static_config
+            .tls_config
+            .pq_key
+            .as_ref()
+            .map(crate::tls::PqSecretKey::id)
     }
 
     /// Returns the current [`EndpointAddr`].
@@ -1792,6 +1856,8 @@ impl Endpoint {
 pub struct ConnectOptions {
     transport_config: Option<QuicTransportConfig>,
     additional_alpns: Vec<Vec<u8>>,
+    #[cfg(feature = "tls-aws-lc-rs")]
+    expected_pq_id: Option<crate::tls::PqIdentityId>,
 }
 
 impl ConnectOptions {
@@ -1831,6 +1897,15 @@ impl ConnectOptions {
     /// [ALPN]: https://en.wikipedia.org/wiki/Application-Layer_Protocol_Negotiation
     pub fn with_additional_alpns(mut self, alpns: Vec<Vec<u8>>) -> Self {
         self.additional_alpns = alpns;
+        self
+    }
+
+    /// Pins the remote peer's expected post-quantum ML-DSA-65 TLS identity.
+    ///
+    /// Required when dialing from an endpoint configured with [`Builder::pq_identity_key`].
+    #[cfg(feature = "tls-aws-lc-rs")]
+    pub fn with_expected_pq_id(mut self, id: crate::tls::PqIdentityId) -> Self {
+        self.expected_pq_id = Some(id);
         self
     }
 }

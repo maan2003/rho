@@ -37,8 +37,16 @@ fn revision_floor() -> u64 {
 
 /// Installs the TLS crypto provider if nothing has yet. Any HTTP client built
 /// here needs one; a host that has not installed its own can call this first.
+/// Prefers post-quantum hybrid `X25519MLKEM768` first and `SECP384R1` second.
 pub fn ensure_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+        ];
+        let _ = provider.install_default();
     }
 }

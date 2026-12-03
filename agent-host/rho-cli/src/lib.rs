@@ -43,6 +43,7 @@ pub fn main() -> Result<()> {
             },
         );
     }
+    let _ = rho_rpc::install_crypto_provider();
     match args.command {
         Command::Auth(auth) => return run_auth_cli(auth),
         Command::Wayland(args) => return wayland::run(args),
@@ -396,8 +397,7 @@ pub(crate) enum IrohCommand {
         #[arg(long, value_enum)]
         role: IrohRole,
         /// For a client, the enrollment code it displays. For a GCCP host,
-        /// its endpoint id: 52 of z-base-32, as its own `rho gccp list`
-        /// prints it.
+        /// its `<routing-id>.<pq-id>` as its own `rho gccp list` prints it.
         id: String,
         /// For a GCCP host, what you and your agents will know it by.
         name: Option<String>,

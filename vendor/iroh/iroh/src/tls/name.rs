@@ -19,24 +19,26 @@ use data_encoding::BASE32_DNSSEC;
 use iroh_base::EndpointId;
 
 pub(crate) fn encode(endpoint_id: EndpointId) -> String {
-    format!(
-        "{}.iroh.invalid",
-        BASE32_DNSSEC.encode(endpoint_id.as_bytes())
-    )
+    encode_bytes(endpoint_id.as_bytes())
+}
+
+pub(crate) fn encode_bytes(bytes: &[u8; 32]) -> String {
+    format!("{}.iroh.invalid", BASE32_DNSSEC.encode(bytes))
 }
 
 pub(crate) fn decode(name: &str) -> Option<EndpointId> {
+    EndpointId::from_bytes(&decode_bytes(name)?).ok()
+}
+
+pub(crate) fn decode_bytes(name: &str) -> Option<[u8; 32]> {
     let [base32_endpoint_id, "iroh", "invalid"] = name.split(".").collect::<Vec<_>>()[..] else {
         return None;
     };
-    EndpointId::from_bytes(
-        &BASE32_DNSSEC
-            .decode(base32_endpoint_id.as_bytes())
-            .ok()?
-            .try_into()
-            .ok()?,
-    )
-    .ok()
+    BASE32_DNSSEC
+        .decode(base32_endpoint_id.as_bytes())
+        .ok()?
+        .try_into()
+        .ok()
 }
 
 #[cfg(test)]

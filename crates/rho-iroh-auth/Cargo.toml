@@ -8,7 +8,7 @@ rust-version = "1.91"
 
 [dependencies]
 anyhow.workspace = true
-iroh.workspace = true
+iroh = { workspace = true, features = ["tls-aws-lc-rs"] }
 rand.workspace = true
 redb = { workspace = true }
 redb-derive = { workspace = true }

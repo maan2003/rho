@@ -21,6 +21,7 @@ crate-type = ["lib", "cdylib"]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(iroh_docsrs)"] }
 
 [dependencies]
+aws-lc-rs = { version = "1.13", default-features = false, features = ["aws-lc-sys"], optional = true }
 backon = { version = "1.4" }
 blake3 = { version = "1.8.3", default-features = false }
 bytes = "1.11"
@@ -159,7 +160,7 @@ fast-apple-datapath = ["noq/fast-apple-datapath"]
 # Use ring as the crypto backend.
 tls-ring = ["noq/ring", "iroh-relay/tls-ring", "iroh-dns/tls-ring"]
 # Use aws-lc-rs as the crypto backend, unless `ring` is also enabled.
-tls-aws-lc-rs = ["noq/aws-lc-rs", "iroh-relay/tls-aws-lc-rs", "iroh-dns/tls-aws-lc-rs"]
+tls-aws-lc-rs = ["dep:aws-lc-rs", "noq/aws-lc-rs", "iroh-relay/tls-aws-lc-rs", "iroh-dns/tls-aws-lc-rs"]
 # Unstable: Custom transport API (may change without notice)
 unstable-custom-transports = []
 # Unstable: API to access an endpoint's NetReport (may change without notice)

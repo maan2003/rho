@@ -108,7 +108,12 @@ fn decode_result(bytes: &[u8]) -> anyhow::Result<MessageResult> {
 /// for as long as the connection stays open. Whatever is not a message is
 /// refused like one to nobody: a harness says no more than that.
 pub async fn serve(pool: Arc<AgentPool>, connection: Connection) {
-    serve_messages(connection, move |endpoint, envelope| {
+    let Some(pq_id) = connection.remote_pq_id() else {
+        connection.close(0u32.into(), b"post-quantum ML-DSA-65 identity required");
+        return;
+    };
+    let endpoint = EndpointId(*pq_id.as_bytes());
+    serve_messages(connection, move |_, envelope| {
         let pool = pool.clone();
         async move { pool.gccp_receive(endpoint, envelope).await }
     })
@@ -121,7 +126,10 @@ where
     F: Fn(EndpointId, Envelope) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = MessageResult> + Send,
 {
-    let endpoint = EndpointId(*connection.remote_id().as_bytes());
+    let endpoint = match connection.remote_pq_id() {
+        Some(pq_id) => EndpointId(*pq_id.as_bytes()),
+        None => EndpointId(*connection.remote_id().as_bytes()),
+    };
     while let Ok((mut send, mut recv)) = connection.accept_bi().await {
         let receive = receive.clone();
         tokio::spawn(async move {
@@ -170,13 +178,15 @@ async fn exchange(connection: &Connection, envelope: &Envelope) -> anyhow::Resul
 /// every message to it, until it closes.
 pub struct IrohTransport {
     endpoint: iroh::Endpoint,
+    db: rho_db::RhoDb,
     connections: std::sync::Mutex<HashMap<EndpointId, Connection>>,
 }
 
 impl IrohTransport {
-    pub fn new(endpoint: iroh::Endpoint) -> Self {
+    pub fn new(endpoint: iroh::Endpoint, db: rho_db::RhoDb) -> Self {
         Self {
             endpoint,
+            db,
             connections: std::sync::Mutex::default(),
         }
     }
@@ -193,8 +203,27 @@ impl IrohTransport {
     }
 
     async fn connect(&self, endpoint: EndpointId) -> anyhow::Result<Connection> {
-        let id = iroh::EndpointId::from_bytes(&endpoint.0).context("not an endpoint id")?;
-        let connection = self.endpoint.connect(id, ALPN).await?;
+        let connection = if self.endpoint.pq_id().is_some() {
+            let pq_id = iroh::tls::PqIdentityId::from_bytes(endpoint.0);
+            let routing = {
+                let read = self.db.read();
+                rho_iroh_auth::gccp_hosts::route(&read, &endpoint.0)
+                    .context("no routing locator stored for approved PQ GCCP host")?
+            };
+            let routing_id =
+                iroh::EndpointId::from_bytes(&routing).context("invalid GCCP routing id")?;
+            self.endpoint
+                .connect_with_opts(
+                    routing_id,
+                    ALPN,
+                    iroh::endpoint::ConnectOptions::new().with_expected_pq_id(pq_id),
+                )
+                .await?
+                .await?
+        } else {
+            let id = iroh::EndpointId::from_bytes(&endpoint.0).context("not an endpoint id")?;
+            self.endpoint.connect(id, ALPN).await?
+        };
         self.connections
             .lock()
             .expect("poison")
@@ -385,22 +414,37 @@ mod tests {
     #[tokio::test]
     async fn a_message_crosses_between_two_endpoints() -> anyhow::Result<()> {
         tokio::time::timeout(Duration::from_secs(15), async {
+            let server_pq = iroh::tls::PqSecretKey::generate();
+            let client_pq = iroh::tls::PqSecretKey::generate();
             let server = iroh::Endpoint::builder(iroh::endpoint::presets::N0DisableRelay)
+                .pq_identity_key(server_pq.clone())
                 .alpns(vec![ALPN.to_vec()])
                 .bind()
                 .await?;
             let lookup = iroh::address_lookup::memory::MemoryLookup::new();
             let client = iroh::Endpoint::builder(iroh::endpoint::presets::N0DisableRelay)
+                .pq_identity_key(client_pq.clone())
                 .address_lookup(lookup.clone())
                 .bind()
                 .await?;
             lookup.add_endpoint_info(server.addr());
-            let transport = IrohTransport::new(client.clone());
-            let to = EndpointId(*server.id().as_bytes());
+            let db = rho_db::RhoDb::in_memory();
+            {
+                let mut write = db.write().await;
+                rho_iroh_auth::gccp_hosts::init(&mut write);
+                rho_iroh_auth::gccp_hosts::set_route(
+                    &mut write,
+                    server_pq.id().as_bytes(),
+                    server.id().as_bytes(),
+                );
+                write.commit();
+            }
+            let transport = IrohTransport::new(client.clone(), db);
+            let to = EndpointId(*server_pq.id().as_bytes());
 
             let (seen, mut received) = tokio::sync::mpsc::unbounded_channel();
             let (connected, mut connections) = tokio::sync::mpsc::unbounded_channel();
-            let from = EndpointId(*client.id().as_bytes());
+            let from = EndpointId(*client_pq.id().as_bytes());
             let serving = tokio::spawn({
                 let server = server.clone();
                 async move {

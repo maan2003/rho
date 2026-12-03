@@ -11,13 +11,17 @@
 use redb::TableDefinition;
 use rho_db::{ReadTxn, WriteTxn};
 
-/// An endpoint id: the name the user gave the host there.
+/// A post-quantum ML-DSA-65 identity id: the name the user gave the host there.
 const GCCP_HOSTS: TableDefinition<&[u8; 32], String> =
-    TableDefinition::new("rho_iroh_auth_gccp_hosts_v1");
+    TableDefinition::new("rho_iroh_auth_gccp_hosts_v2");
+/// A post-quantum ML-DSA-65 identity id: its Ed25519 iroh routing locator.
+const GCCP_ROUTES: TableDefinition<&[u8; 32], &[u8; 32]> =
+    TableDefinition::new("rho_iroh_auth_gccp_routes_v1");
 
 /// Makes the table, so that a read finds it.
 pub fn init(write: &mut WriteTxn) {
     write.open_table(GCCP_HOSTS);
+    write.open_table(GCCP_ROUTES);
 }
 
 /// The name of the approved host at `endpoint`.
@@ -48,7 +52,20 @@ pub fn approve(write: &mut WriteTxn, endpoint: &[u8; 32], name: String) {
     write.open_table(GCCP_HOSTS).insert(endpoint, name);
 }
 
+/// Records the Ed25519 routing locator used to reach the approved PQ host `pq_id`.
+pub fn set_route(write: &mut WriteTxn, pq_id: &[u8; 32], routing_id: &[u8; 32]) {
+    write.open_table(GCCP_ROUTES).insert(pq_id, routing_id);
+}
+
+/// Looks up the Ed25519 routing locator for an approved PQ host `pq_id`.
+pub fn route(read: &ReadTxn, pq_id: &[u8; 32]) -> Option<[u8; 32]> {
+    read.open_table(GCCP_ROUTES)
+        .get(pq_id)
+        .map(|routing| *routing.value())
+}
+
 /// Takes an approval back. Says whether there was one.
 pub fn revoke(write: &mut WriteTxn, endpoint: &[u8; 32]) -> bool {
+    write.open_table(GCCP_ROUTES).remove(endpoint);
     write.open_table(GCCP_HOSTS).remove(endpoint).is_some()
 }

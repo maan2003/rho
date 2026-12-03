@@ -691,6 +691,7 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
     let user_environment = rho_fs_view::UserEnvironment::new(user_environment);
     phases.mark("environment");
 
+    rho_rpc::install_crypto_provider()?;
     let db = RhoDb::open(db_path);
     let inference = match args.openai_base_url {
         Some(endpoint) => {
@@ -749,8 +750,9 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
     )
     .await?;
     eprintln!(
-        "rho-agent-host iroh endpoint: {}",
-        rho_agent_types::EndpointId(*listener.endpoint_id().as_bytes())
+        "rho-agent-host iroh endpoint: {}.{}",
+        rho_agent_types::EndpointId(*listener.endpoint_id().as_bytes()),
+        listener.pq_id(),
     );
     phases.mark("iroh");
 
@@ -766,10 +768,8 @@ pub async fn run(args: HostArgs) -> anyhow::Result<()> {
         init,
     )
     .await;
-    // Before any workset runs: its agents' addresses are on this endpoint.
-    pool.set_endpoint(rho_agent_types::EndpointId(
-        *listener.endpoint_id().as_bytes(),
-    ));
+    // Before any workset runs: its agents' addresses are on this endpoint's ML-DSA-65 identity.
+    pool.set_endpoint(rho_agent_types::EndpointId(*listener.pq_id().as_bytes()));
     if let Some(handoff) = handoff {
         pool.adopt(handoff.workers).await;
         phases.mark("adopt");
@@ -973,7 +973,10 @@ async fn run_iroh_listener(
     // What agents send other harnesses leaves by this endpoint, so they see
     // this host's id.
     services.pool.set_transport(
-        Arc::new(gccp::IrohTransport::new(listener.endpoint().clone())),
+        Arc::new(gccp::IrohTransport::new(
+            listener.endpoint().clone(),
+            services.db.clone(),
+        )),
         &rho_agent::host::pool::RETRY_WAITS,
     );
     while let Some(accepted) = tokio::select! {
@@ -999,7 +1002,10 @@ async fn run_iroh_listener(
             let media = rho_rpc::media::Mux::new(connection.clone());
             let uni = media.clone();
             let uni_task = tokio::spawn(async move { uni.receive_uni().await });
-            let caller = connection.remote_id();
+            let Some(caller) = connection.remote_pq_id() else {
+                connection.close(0u32.into(), b"post-quantum ML-DSA-65 identity required");
+                return;
+            };
             while let Ok((send, recv)) = connection.accept_bi().await {
                 let services = services.clone();
                 let media = media.clone();
@@ -1198,7 +1204,7 @@ impl Services {
 async fn serve_stream<R, W>(
     services: Arc<Services>,
     iroh_auth: rho_iroh_auth::IrohAuth,
-    caller: iroh::EndpointId,
+    caller: iroh::tls::PqIdentityId,
     origin: rho_rpc::ClientOrigin,
     open: Open,
     reader: R,

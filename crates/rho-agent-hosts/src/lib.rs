@@ -68,13 +68,14 @@ pub enum AttachTarget {
     Local { runtime_dir: std::path::PathBuf },
     Iroh {
         endpoint_id: iroh::EndpointId,
+        pq_id: iroh::tls::PqIdentityId,
         access: IrohAccess,
     },
 }
 
 /// Which machine a host is, the same however it is reached and on every
-/// client: its iroh endpoint id, or `local:<runtime dir>` for a local one.
-/// Its name is only what this client calls it.
+/// client: its post-quantum ML-DSA-65 identity id, or `local:<runtime dir>`
+/// for a local one. Its name is only what this client calls it.
 #[cfg(feature = "client")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HostKey(String);
@@ -91,21 +92,21 @@ impl AttachTarget {
     pub fn key(&self) -> HostKey {
         match self {
             Self::Local { runtime_dir } => HostKey(format!("local:{}", runtime_dir.display())),
-            Self::Iroh { endpoint_id, .. } => HostKey(endpoint_id.to_string()),
+            Self::Iroh { pq_id, .. } => HostKey(pq_id.to_string()),
         }
     }
 
     /// The host's identity before it answers: what it published, for a
     /// local one, and `None` when no host has run there yet.
     pub fn endpoint(&self) -> Option<rho_agent_types::EndpointId> {
-        let endpoint = match self {
+        let pq_id = match self {
             Self::Local { runtime_dir } => {
                 let paths = rho_rpc::protocol::RuntimePaths::new(Some(runtime_dir)).ok()?;
-                rho_rpc::local_host(&paths).ok()?
+                rho_rpc::local_host(&paths).ok()?.pq_id
             }
-            Self::Iroh { endpoint_id, .. } => *endpoint_id,
+            Self::Iroh { pq_id, .. } => *pq_id,
         };
-        Some(rho_agent_types::EndpointId(*endpoint.as_bytes()))
+        Some(rho_agent_types::EndpointId(*pq_id.as_bytes()))
     }
 
     /// How the host reads in chrome and error text.
@@ -174,12 +175,13 @@ impl HostSpec {
                 name: name.to_owned(),
                 target: AttachTarget::Iroh {
                     endpoint_id: link.endpoint_id,
+                    pq_id: link.pq_id,
                     access: IrohAccess::Link { key: link.key },
                 },
             });
         }
         let (name, target) = text.trim().split_once('=').ok_or(
-            "expected <name>=local[:<runtime-dir>] or <name>=iroh:<endpoint-id>[@<ssh-dest>]",
+            "expected <name>=local[:<runtime-dir>] or <name>=iroh:<routing-id>.<pq-id>[@<ssh-dest>]",
         )?;
         if name.is_empty() {
             return Err("host name is empty".to_owned());
@@ -202,7 +204,7 @@ impl HostSpec {
         }
         let target = match target.split_once(':') {
             Some(("iroh", rest)) => {
-                let (endpoint_id, access) = match rest.split_once('@') {
+                let (ids, access) = match rest.split_once('@') {
                     Some((id, destination)) => (
                         id,
                         IrohAccess::Ssh {
@@ -212,13 +214,21 @@ impl HostSpec {
                     ),
                     None => (rest, IrohAccess::Fido),
                 };
+                let (endpoint_id, pq_id) = ids.split_once('.').ok_or_else(|| {
+                    "iroh target must include post-quantum identity: <routing-id>.<pq-id>"
+                        .to_owned()
+                })?;
                 // The one text form rho gives an endpoint id.
                 let endpoint_id: rho_agent_types::EndpointId = endpoint_id
                     .parse()
                     .map_err(|error| format!("invalid iroh endpoint id: {error}"))?;
+                let pq_id: iroh::tls::PqIdentityId = pq_id
+                    .parse()
+                    .map_err(|error| format!("invalid post-quantum identity: {error}"))?;
                 AttachTarget::Iroh {
                     endpoint_id: iroh::EndpointId::from_bytes(&endpoint_id.0)
                         .map_err(|error| format!("invalid iroh endpoint id: {error}"))?,
+                    pq_id,
                     access,
                 }
             }
@@ -307,32 +317,52 @@ mod parse_tests {
     #[test]
     fn iroh_access_forms_keep_the_same_endpoint() {
         let id = iroh::SecretKey::from([7; 32]).public();
+        let pq = iroh::tls::PqSecretKey::from_bytes(&[8; 32]).id();
         let z32 = id.to_z32();
         assert!(
             HostSpec::parse(&format!("fern=iroh:{id}"), "/opt/rho").is_err(),
             "hex"
         );
-        let fido = HostSpec::parse(&format!("fern=iroh:{z32}"), "/opt/rho").unwrap();
+        assert!(
+            HostSpec::parse(&format!("fern=iroh:{z32}"), "/opt/rho").is_err(),
+            "missing pq identity"
+        );
+        let fido = HostSpec::parse(&format!("fern=iroh:{z32}.{pq}"), "/opt/rho").unwrap();
         assert_eq!(fido.name, "fern");
-        assert!(
-            matches!(fido.target, AttachTarget::Iroh { endpoint_id, access: IrohAccess::Fido } if endpoint_id == id)
-        );
+        assert!(matches!(
+            fido.target,
+            AttachTarget::Iroh {
+                endpoint_id,
+                pq_id,
+                access: IrohAccess::Fido,
+            } if endpoint_id == id && pq_id == pq
+        ));
         let key = "ab".repeat(32);
-        let link = HostSpec::parse(&format!("phone=rho://{z32}?key={key}"), "rho").unwrap();
+        let link = HostSpec::parse(&format!("phone=rho://{z32}?pq={pq}&key={key}"), "rho").unwrap();
         assert_eq!(link.name, "phone");
-        assert!(
-            matches!(&link.target, AttachTarget::Iroh { endpoint_id, access: IrohAccess::Link { key: shown } } if *endpoint_id == id && shown.to_string() == key)
-        );
+        assert!(matches!(
+            &link.target,
+            AttachTarget::Iroh {
+                endpoint_id,
+                pq_id,
+                access: IrohAccess::Link { key: shown },
+            } if *endpoint_id == id && *pq_id == pq && shown.to_string() == key
+        ));
         // The client names the host, never the link.
-        assert!(HostSpec::parse(&format!("rho://{z32}?key={key}"), "rho").is_err());
-        assert!(HostSpec::parse(&format!("=rho://{z32}?key={key}"), "rho").is_err());
+        assert!(HostSpec::parse(&format!("rho://{z32}?pq={pq}&key={key}"), "rho").is_err());
+        assert!(HostSpec::parse(&format!("=rho://{z32}?pq={pq}&key={key}"), "rho").is_err());
         let local = HostSpec::parse("here=local:/run/user/7/rho", "rho").unwrap();
         assert!(
             matches!(&local.target, AttachTarget::Local { runtime_dir } if runtime_dir == std::path::Path::new("/run/user/7/rho"))
         );
-        let ssh = HostSpec::parse(&format!("fern=iroh:{z32}@other-host"), "/opt/rho").unwrap();
-        assert!(
-            matches!(ssh.target, AttachTarget::Iroh { endpoint_id, access: IrohAccess::Ssh { ssh_destination, remote_rho } } if endpoint_id == id && ssh_destination == "other-host" && remote_rho == "/opt/rho")
-        );
+        let ssh = HostSpec::parse(&format!("fern=iroh:{z32}.{pq}@other-host"), "/opt/rho").unwrap();
+        assert!(matches!(
+            ssh.target,
+            AttachTarget::Iroh {
+                endpoint_id,
+                pq_id,
+                access: IrohAccess::Ssh { ssh_destination, remote_rho },
+            } if endpoint_id == id && pq_id == pq && ssh_destination == "other-host" && remote_rho == "/opt/rho"
+        ));
     }
 }

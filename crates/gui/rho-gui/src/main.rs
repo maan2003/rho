@@ -170,7 +170,14 @@ fn run() -> Result<()> {
         }
     }
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        rustls::crypto::aws_lc_rs::default_provider()
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+        ];
+        provider
             .install_default()
             .map_err(|_| anyhow::anyhow!("failed to install the AWS-LC rustls crypto provider"))?;
     }
