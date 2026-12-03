@@ -55,7 +55,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 - A `column-span: all` child goes across the columns that fit the pane, at the top of the spread it falls in: use it for the title and for wide figures and tables, not for section headings, which it would lift above the text before them. Only a direct child of `.mag` spans.
 - Size a spanning figure to the spread, such as `width: min(calc(100vw - 96px), calc((100vh - 10em) * aspect))` with its height from its aspect, or put a tall one beside its caption in a grid. One taller than about half the pane reads better given the whole spread (`height: calc(100vh - 4em)`, centred), as a strip of a few lines under it does not.
 - Keys and the wheel are the page's. Listen on `window` (a `keydown` listener on `document` does not fire here), move with `el.scrollTo({ left, behavior: 'smooth' })` by a column (`l`/`h`) or a spread (`J`/`K`), and turn a wheel that only goes down into sideways: `el.scrollLeft -= e.deltaY` (a wheel's delta is negative going down).
-- Set the body in the thread's font and the figures too (`set text(font: "Rho Font")`, compiled with `--font-path` at rho's `crates/gui/rho-gui/assets/fonts/rho-font`), and keep `Rho Font` text ragged-right: justified, its fixed widths leave rivers.
+- Set the body in the thread's font and the figures too (`set text(font: "Rho Font")`, compiled with `--font-path` at rho's `crates/gui/rho-gui/assets/fonts/rho-font`), and keep the text ragged-right: justifying here only widens the spaces, with no hyphenation or letter spacing, so a column of 26em opens gaps around long words.
 
 ## A big page: apply it in chunks
 
