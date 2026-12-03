@@ -38,6 +38,9 @@ pub struct ScriptDocument {
     /// Shared with the module loader registered on the Boa context
     fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
     scripts_executed: bool,
+    /// The viewport's size in CSS px when the window last saw it: a `resize`
+    /// event fires at the window when the embedder changes it.
+    viewport_size: (f32, f32),
 
     // Timer wakeups: a background thread which wakes the event loop (via the
     // `Waker` passed to `poll`) when the next JS timer is due.
@@ -79,6 +82,7 @@ impl ScriptDocument {
         // meaningless data url. Treat it as "no base url".
         let base_url = Some(doc.base_url().clone()).filter(|url| url.scheme() != "data");
 
+        let viewport_size = doc.viewport().logical_size();
         let inner = Rc::new(RefCell::new(doc));
         let fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>> =
             Rc::new(RefCell::new(Box::new(DefaultScriptFetcher)));
@@ -90,6 +94,7 @@ impl ScriptDocument {
             base_url,
             fetcher,
             scripts_executed: false,
+            viewport_size,
             waker: Arc::new(Mutex::new(None)),
             timer_thread: None,
             timer_thread_enabled: true,
@@ -474,6 +479,14 @@ impl Document for ScriptDocument {
         }
 
         ran |= self.runtime.run_due_timers();
+
+        // The viewport changed size since the window last saw it
+        let size = self.inner.borrow().viewport().logical_size();
+        if size != self.viewport_size {
+            self.viewport_size = size;
+            self.runtime.dispatch_window_event("resize");
+            ran = true;
+        }
 
         // Dispatch events queued on the document by scripts (e.g. focus events from
         // `element.focus()`) or by the embedder since it was last driven

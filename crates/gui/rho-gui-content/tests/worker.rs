@@ -669,3 +669,30 @@ fn a_smooth_scroll_moves_on_over_frames_until_it_arrives() {
     }
     assert!(seen.len() > 2, "it moved in steps, not at once: {seen:?}");
 }
+
+/// A pane the window gives a new width tells the mock's window with a
+/// `resize`, laid out at the new width by then; a width the pane already
+/// had tells it nothing.
+#[test]
+fn a_resized_island_tells_its_window_once_laid_out_at_the_new_size() {
+    let (control, mut updates) = start(
+        r#"document.body.innerHTML = `<div id="d">wide</div>`;
+          const width = () => document.getElementById("d").offsetWidth;
+          rho.send(width());
+          window.addEventListener("resize", () => rho.send(width()));
+        "#,
+    );
+    let (first, _) = said_until_frame(&mut updates);
+    let before: f32 = first[0].0.parse().unwrap();
+    control.resize(900, Some(800), 1.0);
+    let (resized, _) = said_until_frame(&mut updates);
+    let after: Vec<f32> = resized
+        .iter()
+        .map(|(said, _)| said.parse().unwrap())
+        .collect();
+    assert_eq!(after, [before + 300.0], "one resize, at the new width");
+    control.resize(900, Some(800), 1.0);
+    let is_said = |update: &IslandUpdate| matches!(update, IslandUpdate::Said(..));
+    let (again, _, _) = window_until(&mut updates, Duration::from_millis(300), is_said);
+    assert!(again.is_none(), "the same size is no resize");
+}
