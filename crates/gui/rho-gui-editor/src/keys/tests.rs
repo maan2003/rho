@@ -752,6 +752,17 @@ fn what_a_paste_put_in_stays_pasted_until_typed_inside_deleted_or_undone() {
     assert_eq!(pasted(&nor), [0..4], "redone, the paste is pasted");
 }
 
+#[test]
+fn pasting_multiline_text_into_line_editor_flattens_newlines() {
+    let mut line = nor_of("", Height::Line);
+    line.press("i");
+    line.core
+        .paste(&pasted_text("devbox=iroh:abc.def\r\n", None));
+    assert_eq!(line.text(), "devbox=iroh:abc.def");
+    line.core.paste(&pasted_text(" extra\nwords\r\n", None));
+    assert_eq!(line.text(), "devbox=iroh:abc.def extra words");
+}
+
 /// `p` and `R` put a register's letters, pasted unless the user typed
 /// every one of them in a text they write: `d` and `p` moving their own
 /// `:x` leave it typed, through the clipboard too, while letters pasted

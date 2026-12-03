@@ -118,6 +118,23 @@ impl Outbox {
         }
     }
 
+    /// Moves every queued entry addressed to `old` onto `new` (temporary
+    /// pre-PQ -> ML-DSA-65 host migration). Returns whether any entry moved.
+    pub(crate) fn migrate_host(&mut self, old: EndpointId, new: EndpointId) -> bool {
+        if old == new {
+            return false;
+        }
+        self.sending.remove(&old);
+        let mut moved = false;
+        for (host, _, _) in &mut self.waiting {
+            if *host == old {
+                *host = new;
+                moved = true;
+            }
+        }
+        moved
+    }
+
     pub(crate) fn keep(
         &mut self,
         endpoint: EndpointId,

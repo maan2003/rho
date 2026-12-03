@@ -155,6 +155,16 @@ impl Attention {
         &self.streams
     }
 
+    /// Re-reads all persisted ledger facts into fresh marks (used when a
+    /// temporary host-id alias is registered after startup).
+    pub fn reload_marks(&mut self) {
+        let mut marks = Marks::default();
+        let entries = read_entries(&self.streams.ledger().items(Channel::Facts));
+        marks.apply(entries.iter().cloned());
+        self.said = said_before(self.device, &entries, &marks);
+        self.marks = marks;
+    }
+
     /// What [`Attention::say`] writes down, for the window to wait on as
     /// it closes.
     pub fn writes(&self) -> Writes {

@@ -67,6 +67,21 @@ pub struct Reading {
     logs: futures::channel::oneshot::Receiver<Logs>,
 }
 
+/// Temporary client-side startup migration for hosts whose `EndpointId`
+/// changed from pre-PQ Ed25519 to ML-DSA-65.
+pub fn migrate_legacy_hosts(db: &rho_db::RhoDb, hosts: &[rho_agent_hosts::HostSpec]) {
+    let attached: Vec<EndpointId> = hosts
+        .iter()
+        .filter_map(|spec| match &spec.target {
+            rho_agent_hosts::AttachTarget::Iroh { endpoint_id, .. } => {
+                Some(EndpointId(*endpoint_id.as_bytes()))
+            }
+            rho_agent_hosts::AttachTarget::Local { .. } => None,
+        })
+        .collect();
+    rho_chat::cache::migrate_legacy_hosts(db, &attached);
+}
+
 /// Opens the mail copy in `db`, the window's database, and folds its logs
 /// on a thread of their own, then makes every thread's claim there with
 /// the `marks` the ledger sends ([`Logs::claim`]), so the desk's first
@@ -1027,7 +1042,16 @@ async fn pump(
     frame.places_moved();
     while let Some(event) = events.next().await {
         thread::Writing::of(frame).write_back(mailbox);
-        let delivery = mailbox.write().heard(event);
+        let (delivery, migrated) = {
+            let mut held = mailbox.write();
+            let delivery = held.heard(event);
+            let migrated = held.take_migrated_hosts();
+            (delivery, migrated)
+        };
+        if !migrated.is_empty() {
+            frame.attention().write().reload_marks();
+            frame.places_moved();
+        }
         if let Some(delivery) = delivery {
             deliver(frame, mailbox, delivery);
         }

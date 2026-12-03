@@ -13,7 +13,7 @@
 use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::hash::{BuildHasher, Hash, Hasher};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 /// A system's own key for one of its things, and the way back.
 pub trait Addressed: Sized {
@@ -89,6 +89,53 @@ fn hash_of(key: &str) -> u64 {
 /// kept every id, so a topic is the thread under the same number.
 const LEGACY_KINDS: [(&str, &str); 1] = [("topic", "thread")];
 
+/// Temporary client-side remapping from pre-PQ Ed25519 host `EndpointId`s
+/// (52-char z32) to their post-quantum ML-DSA-65 `EndpointId`s so existing
+/// ledger facts (`thread:<old>/…`, `label:<old>/…`, `restart:<old>`) resolve
+/// to the migrated host without rewriting sealed ledger logs.
+static LEGACY_HOST_ALIASES: OnceLock<RwLock<Vec<(String, String)>>> = OnceLock::new();
+
+fn legacy_host_aliases() -> &'static RwLock<Vec<(String, String)>> {
+    LEGACY_HOST_ALIASES.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Registers a temporary `old_endpoint -> new_endpoint` rewrite for
+/// [`Address::parse`]. Returns `true` if the mapping was newly added or updated.
+pub fn register_host_alias(old: &str, new: &str) -> bool {
+    if old.is_empty() || new.is_empty() || old == new {
+        return false;
+    }
+    let mut aliases = legacy_host_aliases()
+        .write()
+        .expect("legacy host aliases lock");
+    if let Some((_, target)) = aliases.iter_mut().find(|(from, _)| from == old) {
+        if target == new {
+            return false;
+        }
+        *target = new.to_owned();
+        return true;
+    }
+    aliases.push((old.to_owned(), new.to_owned()));
+    true
+}
+
+fn rewrite_legacy_host(rest: &str) -> Option<String> {
+    let aliases = legacy_host_aliases()
+        .read()
+        .expect("legacy host aliases lock");
+    for (old, new) in aliases.iter() {
+        if rest == old {
+            return Some(new.clone());
+        }
+        if let Some(suffix) = rest.strip_prefix(old.as_str())
+            && suffix.starts_with('/')
+        {
+            return Some(format!("{new}{suffix}"));
+        }
+    }
+    None
+}
+
 impl Address {
     pub const NOTE: &'static str = "note";
 
@@ -119,7 +166,10 @@ impl Address {
             .iter()
             .find(|(old, _)| *old == kind)
             .map_or(kind, |(_, new)| new);
-        Some(Self::new(kind, rest))
+        match rewrite_legacy_host(rest) {
+            Some(rewritten) => Some(Self::new(kind, rewritten)),
+            None => Some(Self::new(kind, rest)),
+        }
     }
 
     pub fn kind(&self) -> &str {
@@ -216,5 +266,28 @@ mod tests {
         let mut bytes = senax_encoder::encode(&"topic:0000000000000000/1".to_owned()).unwrap();
         let decoded: Address = senax_encoder::decode(&mut bytes).unwrap();
         assert_eq!(decoded.key(), "thread:0000000000000000/1");
+    }
+
+    #[test]
+    fn legacy_host_alias_rewrites_host_scoped_addresses() {
+        let old = "oldhost111111111111111111111111111111111111111111111";
+        let new = "newhost222222222222222222222222222222222222222222222";
+        assert!(register_host_alias(old, new));
+        assert!(!register_host_alias(old, new));
+        assert_eq!(
+            Address::parse(&format!("thread:{old}/42")).unwrap().key(),
+            format!("thread:{new}/42")
+        );
+        assert_eq!(
+            Address::parse(&format!("label:{old}/work")).unwrap().key(),
+            format!("label:{new}/work")
+        );
+        assert_eq!(
+            Address::parse(&format!("restart:{old}")).unwrap().key(),
+            format!("restart:{new}")
+        );
+        let mut bytes = senax_encoder::encode(&format!("thread:{old}/99")).unwrap();
+        let decoded: Address = senax_encoder::decode(&mut bytes).unwrap();
+        assert_eq!(decoded.key(), format!("thread:{new}/99"));
     }
 }

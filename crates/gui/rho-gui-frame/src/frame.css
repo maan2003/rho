@@ -65,7 +65,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--reading-surf
   display: flex; height: 32px; line-height: 32px; padding: 0 8px; margin-bottom: 2px;
   border-bottom: 1px solid var(--soft-divider); color: var(--reading-text);
 }
-.frame-prompt .frame-question { margin-right: 0.5ch; }
+.frame-prompt .frame-question { flex: 0 1 auto; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 0.5ch; }
 /* The line is an editor a row tall, centred in the 32 px line; its caret
    is as rho-gui drew it, a step brighter than the line. It does not
    blink, as no editor here does. */
