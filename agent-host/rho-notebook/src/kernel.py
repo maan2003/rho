@@ -23,6 +23,8 @@ import traceback
 from asyncio import events
 from concurrent.futures import thread as executor_thread
 
+import rho_re
+
 CELL = contextvars.ContextVar('rho_cell', default=None)
 OUTPUT_TOKEN_LIMIT = 100000
 # Ended tasks `Task.from_session_id` still finds: a report can name a task
@@ -559,8 +561,11 @@ def set_max_wait(seconds):
 
 def namespace(exports):
     """A notebook's globals, with the objects its host exports. Those are
-    also importable, from the notebook's code only."""
-    modules = dict(exports)
+    also importable, from the notebook's code only, as is `rho_re` under
+    the name `re`: one backtracking pattern would hold the GIL, and so every
+    notebook in the process, for as long as it runs."""
+    modules = {'re': rho_re}
+    modules.update(exports)
 
     def notebook_import(name, globals=None, locals=None, fromlist=(), level=0):
         if level == 0 and name in modules:
