@@ -95,6 +95,24 @@ print("slack_sdk import ready")"#
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn notebook_code_imports_re_as_rho_re() {
+    let (notebook, wake) = notebook().await;
+    // The standard library takes minutes on this pattern and text, past
+    // `finished`'s timeout; RE2 takes milliseconds.
+    let cell = notebook.run(
+        r#"import re, sys
+from re import findall
+assert re.__name__ == "rho_re" and findall is re.findall
+assert sys.modules["re"].__name__ == "re"
+assert re.findall(r'[^"\s]*/x\.py', "A" * 200_000) == []
+print("re is rho_re")"#
+            .into(),
+    );
+    finished(&wake, &cell).await;
+    assert_eq!(notebook.report().unwrap().render().text, "re is rho_re");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn python_ls_xdir_is_available_in_the_notebook() {
     let (notebook, wake) = notebook().await;
     let cell = notebook.run(

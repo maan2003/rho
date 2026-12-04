@@ -294,7 +294,8 @@ print(*values, sep=' ', end='\n', file=None, flush=False, max_tokens: int = 2000
 
 The Python standard library, PyYAML, and HTTPX are available. Python runs in-process, not in a
 security sandbox. Cwd is notebook-local; other process-global APIs retain their normal semantics.
-Native extension packages are unsupported.
+Native extension packages are unsupported. `import re` gives `re` matched by RE2, in time linear
+in the text; `help(re)` lists where its results differ.
 
 Output budgets are capped at 100000 tokens. Commands retain their first 4 MiB. Displayed session
 IDs are reusable labels; use Python handles to control work.

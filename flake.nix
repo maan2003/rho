@@ -543,6 +543,22 @@
               dependencies = [ ps.pyyaml ];
               doCheck = false;
             };
+            # Notebook code's `re`; see agent-host/rho-notebook/src/rho_re.
+            rhoRe = ps.buildPythonPackage {
+              pname = "rho-re";
+              version = "0.1.0";
+              src = ./agent-host/rho-notebook/src/rho_re;
+              format = "other";
+              dontBuild = true;
+              installPhase = ''
+                runHook preInstall
+                mkdir -p "$out/${pkgs.python3.sitePackages}/rho_re"
+                cp *.py "$out/${pkgs.python3.sitePackages}/rho_re/"
+                runHook postInstall
+              '';
+              dependencies = [ ps.google-re2 ];
+              doCheck = false;
+            };
             rhoNotion = ps.buildPythonPackage {
               pname = "rho-notion";
               version = "0.1.0";
@@ -574,6 +590,7 @@
             slackSdk
             rhoNotion
             rhoPolicy
+            rhoRe
           ]
         );
         pythonSitePackages = "${pythonPackages}/${pkgs.python3.sitePackages}";
