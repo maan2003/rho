@@ -17,14 +17,15 @@ rule. They are chosen so that a match never takes more than linear time:
   or `(?:x?|y)*`, RE2 never repeats an empty iteration, so the match or a
   group in it can differ. The standard library is exponential on several
   of these patterns.
+- A `$` outside MULTILINE, which also matches before a newline that ends
+  the text, consumes that newline for the rest of the pattern: `$\n` or
+  `$\Z` match differently there.
 
 Character classes follow the Unicode version RE2 was built with.
 
 Patterns RE2 has no construct for are compiled by the standard library and
 keep its backtracking: lookaround, backreferences, conditionals, possessive
-quantifiers and atomic groups, bytes patterns, and DEBUG. So is any search
-where a `$` outside MULTILINE meets text that ends in a newline, because
-Python's `$` also matches before that newline.
+quantifiers and atomic groups, bytes patterns, and DEBUG.
 """
 import functools
 import operator
@@ -67,6 +68,11 @@ _MODIFIERS = ((_c.SRE_FLAG_IGNORECASE, 'i'), (_c.SRE_FLAG_MULTILINE, 'm'),
               (_c.SRE_FLAG_DOTALL, 's'))
 
 
+# Stands for a `$` outside MULTILINE in an emitted pattern, which escapes
+# every other control character.
+_DOLLAR = '\x00'
+
+
 class _Unsupported(Exception):
     """The pattern has a construct RE2 cannot express."""
 
@@ -87,11 +93,16 @@ class _Translation:
         flags = parsed.state.flags
         # Groups in the order their closing parentheses come.
         self.closing = []
-        # A `$` outside MULTILINE.
-        self.dollar = False
+        # RE2's capturing groups in the order they open: Python's group
+        # numbers, and None for the marker each `$` outside MULTILINE adds.
+        self.order = []
         body = self.sequence(parsed, flags)
         modifiers = _modifiers(flags)
-        self.source = f'(?{modifiers}){body}' if modifiers else body
+        body = f'(?{modifiers}){body}' if modifiers else body
+        self.source = body.replace(_DOLLAR, r'(?:()\n\z|\z)')
+        # For fullmatch, where a `$` before the final newline can never be
+        # part of the match: the marker's branch never matches.
+        self.full_source = body.replace(_DOLLAR, r'(?:()[^\x00-\x{10ffff}]|\z)')
 
     def sequence(self, items, flags):
         return ''.join(self.item(op, av, flags) for op, av in items)
@@ -109,6 +120,8 @@ class _Translation:
             return '(?:' + '|'.join(self.sequence(alt, flags) for alt in av[1]) + ')'
         if op is _c.SUBPATTERN:
             group, add, remove, items = av
+            if group is not None:
+                self.order.append(group)
             body = self.sequence(items, (flags | add) & ~remove)
             added, removed = _modifiers(add), _modifiers(remove)
             if added or removed:
@@ -135,9 +148,14 @@ class _Translation:
             if av is _c.AT_BEGINNING_STRING:
                 return r'\A'
             if av is _c.AT_END:
-                if not flags & _c.SRE_FLAG_MULTILINE:
-                    self.dollar = True
-                return '$'
+                if flags & _c.SRE_FLAG_MULTILINE:
+                    return '$'
+                # Python's `$` also matches before a newline that ends the
+                # text. RE2 has no lookahead, so this one consumes that
+                # newline and sets an empty marker group; `_Pattern._fix`
+                # gives the newline back.
+                self.order.append(None)
+                return _DOLLAR
             if av is _c.AT_END_STRING:
                 return r'\z'
             if av is _c.AT_BOUNDARY:
@@ -237,14 +255,19 @@ class _Text:
 class _Pattern:
     """A compiled pattern that RE2 matches; see the module docstring."""
 
-    __slots__ = ('_sre', '_regexp', '_longest', '_source', '_dollar', '_closing')
+    __slots__ = ('_sre', '_regexp', '_full', '_longest', '_source', '_full_source', '_markers', '_groups', '_closing')
 
     def __init__(self, sre, translation):
         self._sre = sre
         self._source = translation.source
+        self._full_source = translation.full_source
         self._regexp = _regexp(translation.source)
+        self._full = _regexp(translation.full_source) if self._source != self._full_source else self._regexp
         self._longest = None
-        self._dollar = translation.dollar
+        # RE2 group numbers: the `$` markers, and Python's groups in order.
+        self._markers = [index for index, group in enumerate(translation.order, 1) if group is None]
+        self._groups = [0] + [index for index, group in enumerate(translation.order, 1)
+                              if group is not None]
         self._closing = {group: order for order, group in enumerate(translation.closing)}
 
     pattern = property(lambda self: self._sre.pattern)
@@ -276,8 +299,6 @@ class _Pattern:
             return None
         pos = min(max(pos, 0), len(string))
         endpos = min(max(endpos, 0), len(string))
-        if self._dollar and endpos and string[endpos - 1] == '\n':
-            return None
         try:
             return _Text(string, pos, endpos)
         except UnicodeEncodeError:  # a lone surrogate
@@ -289,8 +310,9 @@ class _Pattern:
             return None, None
         if text.start > text.end:
             return text, None
-        spans = self._regexp.Match(anchor, text.data, text.start, text.end)
-        if spans[0] == _NULL:
+        regexp = self._full if anchor == _ANCHOR.ANCHOR_BOTH else self._regexp
+        spans = self._fix(regexp.Match(anchor, text.data, text.start, text.end), text.end)
+        if spans is None:
             return text, None
         return text, _Match(self, string, min(max(pos, 0), len(string)), min(max(endpos, 0), len(string)), text.spans(spans))
 
@@ -306,14 +328,25 @@ class _Pattern:
         text, match = self._one(_ANCHOR.ANCHOR_BOTH, string, pos, endpos)
         return self._sre.fullmatch(string, pos, endpos) if text is None else match
 
+    def _fix(self, spans, end):
+        """RE2's spans as Python's groups, or None for no match. A `$` that
+        consumed the text's final newline gives it back: whatever ended at
+        `end` ends before that newline."""
+        if spans[0] == _NULL:
+            return None
+        if any(spans[marker] != _NULL for marker in self._markers):
+            spans = [(start - (start == end), stop - (stop == end)) if start >= 0 else _NULL
+                     for start, stop in spans]
+        return [spans[index] for index in self._groups] if self._markers else spans
+
     def _scan(self, text):
         """Every match's group spans, in characters, by Python's rule: after
         an empty match, the next match must not be empty at the same place."""
         pos, end, data = text.start, text.end, text.data
         empty = False
         while pos <= end:
-            spans = self._regexp.Match(_ANCHOR.UNANCHORED, data, pos, end)
-            if spans[0] == _NULL:
+            spans = self._fix(self._regexp.Match(_ANCHOR.UNANCHORED, data, pos, end), end)
+            if spans is None:
                 return
             if empty and spans[0] == (pos, pos):
                 # Python tries the other ways to match at `pos` before moving
@@ -324,18 +357,26 @@ class _Pattern:
                     return
                 if pos == end:
                     return
-                spans = self._regexp.Match(_ANCHOR.UNANCHORED, data, text.next_byte(pos), end)
-                if spans[0] == _NULL:
+                spans = self._fix(self._regexp.Match(_ANCHOR.UNANCHORED, data, text.next_byte(pos), end), end)
+                if spans is None:
                     return
             empty = spans[0][0] == spans[0][1]
             pos = spans[0][1]
             yield text.spans(spans)
 
     def _nonempty_at(self, data, pos, end):
+        # The longest match at `pos` without the `$` markers' branch, and
+        # with it: a marker gives back a newline, so the longest raw match
+        # need not be the longest one.
         if self._longest is None:
-            self._longest = _regexp(self._source, longest=True)
-        start, stop = self._longest.Match(_ANCHOR.ANCHOR_START, data, pos, end)[0]
-        return stop > pos
+            self._longest = [_regexp(self._full_source, longest=True)]
+            if self._full_source != self._source:
+                self._longest.append(_regexp(self._source, longest=True))
+        for regexp in self._longest:
+            spans = self._fix(regexp.Match(_ANCHOR.ANCHOR_START, data, pos, end), end)
+            if spans is not None and spans[0][1] > pos:
+                return True
+        return False
 
     def _scan_sre(self, text, pos):
         char = text.to_char(pos)
