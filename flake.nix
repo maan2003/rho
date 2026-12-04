@@ -574,6 +574,23 @@
               dependencies = [ ps.httpx ];
               doCheck = false;
             };
+            # The client of the host's Zulip server; see
+            # agent-host/rho-notebook/src/rho_zulip.
+            rhoZulip = ps.buildPythonPackage {
+              pname = "rho-zulip";
+              version = "0.1.0";
+              src = ./agent-host/rho-notebook/src/rho_zulip;
+              format = "other";
+              dontBuild = true;
+              installPhase = ''
+                runHook preInstall
+                mkdir -p "$out/${pkgs.python3.sitePackages}/rho_zulip"
+                cp *.py "$out/${pkgs.python3.sitePackages}/rho_zulip/"
+                runHook postInstall
+              '';
+              dependencies = [ ps.httpx ];
+              doCheck = false;
+            };
           in
           [
             ps.pyyaml
@@ -589,6 +606,7 @@
             pythonLs
             slackSdk
             rhoNotion
+            rhoZulip
             rhoPolicy
             rhoRe
           ]
@@ -690,6 +708,7 @@
           "rho-wayland"
           "rho-workstreams"
           "slack"
+          "zulip"
           "notion"
           "google"
           "proving-changes"

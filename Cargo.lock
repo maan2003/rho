@@ -9181,6 +9181,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "zulip-server",
 ]
 
 [[package]]
@@ -9246,6 +9247,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zulip-server",
 ]
 
 [[package]]
@@ -14787,6 +14789,22 @@ checksum = "0ef0a8027ec3ee71300ab3bcbcd0393f434aa72b91ca6d635a39941deae8eea0"
 dependencies = [
  "cc",
  "pkg-config",
+]
+
+[[package]]
+name = "zulip-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "slack-server",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

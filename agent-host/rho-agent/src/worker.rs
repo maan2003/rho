@@ -11,6 +11,7 @@ pub(crate) mod shared;
 mod slack;
 pub mod terminal;
 mod workset;
+mod zulip;
 
 use crate::ipc::protocol;
 

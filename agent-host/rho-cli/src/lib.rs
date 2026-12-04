@@ -23,6 +23,7 @@ mod notion;
 mod share;
 mod slack;
 mod wayland;
+mod zulip;
 
 #[cfg(test)]
 mod tests;
@@ -71,6 +72,7 @@ async fn run(command: Command) -> Result<()> {
         Command::Share(args) => share::run(args).await,
         Command::Github(args) => github::run(args).await,
         Command::Slack(args) => slack::run(args).await,
+        Command::Zulip(args) => zulip::run(args).await,
         Command::Notion(args) => notion::run(args).await,
         Command::Google(args) => google::run(args).await,
         Command::Wayland(_) => unreachable!("wayland runs before the shared async runtime"),
@@ -239,6 +241,7 @@ enum Command {
     Share(share::ShareArgs),
     Github(GithubArgs),
     Slack(SlackArgs),
+    Zulip(ZulipArgs),
     Notion(NotionArgs),
     Google(GoogleArgs),
     ProtocolLog(ProtocolLogArgs),
@@ -279,6 +282,7 @@ enum CliCommand {
     Share(share::ShareArgs),
     Github(GithubArgs),
     Slack(SlackArgs),
+    Zulip(ZulipArgs),
     Notion(NotionArgs),
     Google(GoogleArgs),
     ProtocolLog(ProtocolLogArgs),
@@ -465,6 +469,21 @@ pub(crate) enum SlackCommand {
 }
 
 #[derive(Clone, clap::Args)]
+pub(crate) struct ZulipArgs {
+    #[arg(long = "runtime-dir")]
+    runtime_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: ZulipCommand,
+}
+
+#[derive(Clone, Subcommand)]
+pub(crate) enum ZulipCommand {
+    /// Install the host-held Zulip bot: the organization's URL, the bot's
+    /// email and its API key, which agents call Zulip as.
+    Init,
+}
+
+#[derive(Clone, clap::Args)]
 pub(crate) struct GoogleArgs {
     #[arg(long = "runtime-dir")]
     runtime_dir: Option<PathBuf>,
@@ -532,6 +551,7 @@ impl Args {
             CliCommand::Gccp(args) => Command::Gccp(args),
             CliCommand::Github(args) => Command::Github(args),
             CliCommand::Slack(args) => Command::Slack(args),
+            CliCommand::Zulip(args) => Command::Zulip(args),
             CliCommand::Notion(args) => Command::Notion(args),
             CliCommand::Google(args) => Command::Google(args),
             CliCommand::ProtocolLog(args) => Command::ProtocolLog(args),

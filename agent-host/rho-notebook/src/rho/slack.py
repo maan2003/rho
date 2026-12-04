@@ -68,7 +68,7 @@ class _Handler:
                 if inspect.isawaitable(result):
                     await result
             except Exception:
-                print("rho: a Slack event handler failed:", file=sys.stderr)
+                print("rho: an event handler failed:", file=sys.stderr)
                 traceback.print_exc()
 
 
