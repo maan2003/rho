@@ -9,7 +9,8 @@ hold the notebook's event loop.
 content=text)` returns Zulip's reply, such as `{"result": "success", "id":
 ...}`, and raises `ZulipError` on Zulip's error reply. Arguments go as
 Zulip takes them: strings and numbers as they are, lists, dicts and
-booleans as JSON. `upload` and `download` move files; `Events` reads the
+booleans as JSON. A message can carry `suggest=["Yes", "Not now"]`, the
+replies a reader can click (Roboman chat's `suggested_replies` widget). `upload` and `download` move files; `Events` reads the
 events of the host's queue, which the workset's `rho.zulip` polls for all
 its handlers and routes.
 """
@@ -42,10 +43,20 @@ class ZulipError(Exception):
 posted: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Optional[Awaitable[None]]]] = None
 
 
-async def call(method: str, path: str, **arguments: Any) -> Dict[str, Any]:
+async def call(method: str, path: str, *, suggest: Optional[List[str]] = None, **arguments: Any) -> Dict[str, Any]:
     """One call of Zulip's API: `method` and the `path` under `/api/v1/`,
-    such as `"messages/42/reactions"`."""
+    such as `"messages/42/reactions"`.
+
+    `suggest` gives a channel message from the bot up to 3 suggested
+    replies of up to 75 characters, which Roboman chat checks: buttons under
+    the message while it is the latest in its topic. A click sends the
+    reply's text as the reader's own message in the topic, as if they typed
+    it, so it reaches whoever hears the topic."""
     method = method.upper()
+    if suggest is not None:
+        if (method, path) != ("POST", "messages") or "widget_content" in arguments:
+            raise ValueError("suggest is for a POST of messages without widget_content")
+        arguments["widget_content"] = {"widget_type": "suggested_replies", "extra_data": {"replies": suggest}}
     encoded = {name: _encode(value) for name, value in arguments.items() if value is not None}
     if method == "GET":
         response = await _client().request(method, f"/api/v1/{path}", params=encoded)

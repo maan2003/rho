@@ -287,6 +287,14 @@ a post keeps its writer wherever it moves. Zulip sends a reaction only to
 the stream's subscribers, so the bot subscribes to each stream where a
 notebook posts; that subscription is not a notice, one by someone else is.
 
+The Zulip server is Roboman chat, Fedi's fork, which gives a bot's channel
+message up to 3 suggested replies (`rho_zulip.call(..., suggest=[...])`, its
+`suggested_replies` widget). The server checks them and draws them as
+buttons while the message is the latest in its topic; a click is the
+person's plain message with the reply's text in that topic, so the topic's
+route delivers it like any other message and the workset needs no state for
+suggestions.
+
 ## GUI sync
 
 The GUI syncs each host's mail log from the newest event it holds and receives the

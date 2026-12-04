@@ -1953,8 +1953,9 @@ assert routes == {{
     /// the bot in a topic, the agent the topic is routed to receives it
     /// and replies with suggested replies, then gets the person's reaction
     /// to the reply, their edit, their click on a suggestion, and the
-    /// topic's messages after someone renames it. Needs a Zulip with a
-    /// bot, a member and an administrator (`ZULIP_E2E_SITE`, and
+    /// topic's messages after someone renames it. Needs a Roboman chat
+    /// server, which has suggested replies, with a bot named roboman, a
+    /// member and an administrator (`ZULIP_E2E_SITE`, and
     /// `ZULIP_E2E_KEYS`, a JSON file of `{email: {"id", "key"}}` with
     /// `ZULIP_E2E_BOT`, `ZULIP_E2E_PERSON` and `ZULIP_E2E_ADMIN`, and
     /// `ZULIP_E2E_STREAM`, a public stream):
@@ -2081,16 +2082,20 @@ await say(person, "POST", "messages", type="stream", to=stream, topic=topic, con
 assert (await next_event("message"))["message"]["content"] == "it is the API"
 
 # The agent replies from its notebook, with suggested replies.
-choices = {{"widget_type": "zform", "extra_data": {{"type": "choices", "heading": "Deploy now?", "choices": [
-    {{"type": "multiple_choice", "short_name": "A", "long_name": "Deploy it", "reply": "Deploy it"}},
-    {{"type": "multiple_choice", "short_name": "B", "long_name": "Wait for CI", "reply": "Wait for CI"}}]}}}}
 async def reply():
     _rho._current.set(main)
     return await rho_zulip.call("POST", "messages", type="stream", to=stream_id, topic=topic,
-                                content="I can. Deploy now?", widget_content=choices)
+                                content="I can. Deploy now?", suggest=["Deploy it", "Wait for CI"])
 post = (await asyncio.create_task(reply()))["id"]
 posted = (await say(person, "GET", f"messages/{{post}}"))["message"]
-assert posted["sender_id"] == bot and posted["submessages"][0]["content"] == json.dumps(choices), posted
+widget = {{"widget_type": "suggested_replies", "extra_data": {{"replies": ["Deploy it", "Wait for CI"]}}}}
+assert posted["sender_id"] == bot and json.loads(posted["submessages"][0]["content"]) == widget, posted
+# Only a bot suggests replies.
+try:
+    await say(person, "POST", "messages", type="stream", to=stream, topic=topic, content="pick", widget_content=json.dumps(widget))
+    raise AssertionError("a person suggested replies")
+except Exception as e:
+    assert "Only bots can suggest replies" in str(e), e
 
 # A reaction to the post reaches its writer, with where the post is.
 await say(person, "POST", f"messages/{{post}}/reactions", emoji_name="tada")
@@ -2105,11 +2110,11 @@ edited = await next_event("message")
 assert edited["message"]["content"] == "@**roboman** can you deploy the API?"
 assert edited["previous_content"] == "@**roboman** can you deploy?"
 
-# A click on a suggestion is what Zulip's web app sends for it: a reply
-# from the person that mentions the post's sender (web/src/transmit.ts).
-await say(person, "POST", "messages", type="stream", to=stream, topic=topic, content=f"@**roboman|{{bot}}** Wait for CI")
+# A click on a suggestion is the person's own plain message in the topic,
+# the reply's text alone (web/src/suggested_replies.ts in Roboman chat).
+await say(person, "POST", "messages", type="stream", to=stream, topic=topic, content="Wait for CI")
 clicked = await next_event("message")
-assert clicked["message"]["content"].endswith(" Wait for CI") and "mentioned" in clicked["flags"]
+assert clicked["message"]["content"] == "Wait for CI" and clicked["message"]["submessages"] == [], clicked
 
 # Renamed, the topic keeps its route, and the post its writer.
 renamed = topic + " (done)"

@@ -56,6 +56,9 @@ async fn fake_zulip() -> (reqwest::Url, Arc<Mutex<Vec<String>>>) {
 
 #[tokio::test]
 async fn keeps_the_queues_events_and_says_when_a_lost_queue_lost_events() {
+    // The host installs the provider at start; tests in this process may
+    // not have yet.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (site, seen) = fake_zulip().await;
     let events = Arc::new(Events::default());
     let start = events.wait(None, Duration::ZERO).await;

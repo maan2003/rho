@@ -32,6 +32,14 @@ recent = await rho_zulip.call("GET", "messages", anchor="newest", num_before=20,
                                       {"operator": "topic", "operand": "CI flake"}])
 ```
 
+When the reply is one of a few answers, offer them as suggested replies:
+`suggest=["Merge it", "Wait for CI"]` on a channel message, at most 3 of at
+most 75 characters each, the likely answer first. Roboman chat shows them
+as buttons under your message until anyone posts after it in the topic; a
+click is the person's own message with exactly that text, which reaches you
+like any reply. Other clients, such as the mobile app, may show no buttons, so the
+message must read without them.
+
 The host forwards these endpoints, each with the arguments Zulip
 documents for it:
 

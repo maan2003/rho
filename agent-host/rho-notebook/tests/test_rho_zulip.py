@@ -96,6 +96,22 @@ class RhoZulipTest(unittest.IsolatedAsyncioTestCase):
         await self.run_with([(200, {**OK, "id": 9}), (200, OK), (400, {"result": "error", "code": "BAD_REQUEST", "msg": "x"})], body)
         self.assertEqual(seen, [({"type": "stream", "to": 3, "topic": "t", "content": "hi"}, 9)])
 
+    async def test_suggested_replies_go_as_the_widget_roboman_chat_takes(self):
+        async def body():
+            await rho_zulip.call("POST", "messages", type="stream", to=3, topic="t", content="Deploy?", suggest=["Deploy now", "Wait"])
+            for method, path, extra in (("GET", "messages", {}), ("POST", "messages/9/reactions", {}), ("POST", "messages", {"widget_content": {}})):
+                with self.assertRaises(ValueError):
+                    await rho_zulip.call(method, path, suggest=["Yes"], **extra)
+
+        await self.run_with([(200, {**OK, "id": 9})], body)
+        (post,) = self.fake.requests
+        sent = urllib.parse.parse_qs(post[3].decode())
+        self.assertNotIn("suggest", sent)
+        self.assertEqual(
+            json.loads(sent["widget_content"][0]),
+            {"widget_type": "suggested_replies", "extra_data": {"replies": ["Deploy now", "Wait"]}},
+        )
+
     async def test_files_go_up_as_multipart_and_come_down_by_their_path(self):
         async def body():
             uploaded = await rho_zulip.upload("report.txt", b"the report")
