@@ -1,8 +1,9 @@
 """Zulip for the workset: one poll of the host's Zulip events, the handlers
 that see them, and the workset's routes, which Rust keeps across restarts
 ([ARCH-agent-host](../../../specs/ARCH-agent-host.md#zulip)). The same as
-`rho.slack`, with Zulip's streams and topics in place of Slack's channels
-and threads.
+`rho.slack`, with Zulip's channels (streams, by name) and their topics in
+place of Slack's channels and threads. Routes keep a channel's id, so a
+renamed channel keeps its routes; agents see and give channel names.
 
 `add_event_handler` gives a handler every event, until its process or
 notebook ends. `route_messages`, which a policy calls at each start, routes
@@ -50,6 +51,10 @@ _subscribed: set[int] = set()
 _joining: set[int] = set()
 #: Topics known to have messages before the newest: `(stream, topic)`.
 _started: set[tuple[int, str]] = set()
+#: Each channel's name by its id, as Zulip names it now: read when the poll
+#: starts, and kept by Zulip's `stream` and `subscription` events. None
+#: until read.
+_names: dict[int, str] | None = None
 
 
 def add_event_handler(handler):
@@ -112,7 +117,9 @@ def route_messages(hand) -> None:
         elif kind == "reaction":
             heard = await asyncio.to_thread(_rho.zulip_who_hears, event, _bot)
             if heard is not None:
-                event = {**event, "stream_id": heard[1], "subject": heard[2]}
+                if heard[1] not in (_names or {}):
+                    await _read_channels()
+                event = {**event, "stream_id": heard[1], "subject": heard[2], "display_recipient": _names[heard[1]]}
         elif kind == "rho_truncated" or (kind == "subscription" and event.get("op") == "add" and _added(event)):
             owner = _rho.zulip_owner()
             heard = None if owner is None else (owner,)
@@ -168,38 +175,114 @@ async def _starts_topic(event: dict) -> bool:
     return [m["id"] for m in first["messages"]] == [message["id"]]
 
 
-def route(agent_id: str, stream: int | None = None, topic: str | None = None, mode: str | None = None) -> None:
-    """Route the organization, a stream, or with `topic` one topic of the
-    stream, to the agent `agent_id` names ("eng-<id>", "adv-<id>" or the
-    bare id), replacing its route. Streams go by id. An organization or
-    stream route hears mentions and what its `mode` adds ("mentions"
-    without one); a topic route hears its whole topic and takes no mode."""
-    _rho.zulip_route(agents.Agent(resolve(agent_id)).id, stream, topic, mode)
+def route(agent_id: str, channel: str | None = None, topic: str | None = None, mode: str | None = None) -> None:
+    """Route the organization, a channel by name, or with `topic` one topic
+    of the channel, to the agent `agent_id` names ("eng-<id>", "adv-<id>" or
+    the bare id), replacing its route. An organization or channel route
+    hears mentions and what its `mode` adds ("mentions" without one); a
+    topic route hears its whole topic and takes no mode. The route keeps the
+    channel through a rename."""
+    _rho.zulip_route(agents.Agent(resolve(agent_id)).id, _channel_id(channel), topic, mode)
 
 
-def unroute(stream: int | None = None, topic: str | None = None) -> None:
-    """Remove the route of the organization, a stream or a topic."""
-    _rho.zulip_unroute(stream, topic)
+def unroute(channel: str | None = None, topic: str | None = None) -> None:
+    """Remove the route of the organization, a channel or a topic."""
+    _rho.zulip_unroute(_channel_id(channel), topic)
 
 
-def owner(stream: int | None = None, topic: str | None = None) -> str | None:
+def owner(channel: str | None = None, topic: str | None = None) -> str | None:
     """The agent id, as agents name it ("eng-<id>"), of the most specific
-    route that covers the topic, the stream, or the organization."""
-    agent = _rho.zulip_owner(stream, topic)
+    route that covers the topic, the channel, or the organization."""
+    agent = _rho.zulip_owner(_channel_id(channel), topic)
     return None if agent is None else label(agent)
 
 
 def routes() -> dict:
-    """Every route, with agent ids as agents name them: `{"organization":
-    {"agent", "mode"} | None, "streams": {stream: {"agent", "mode"}},
-    "topics": {(stream, topic): agent}}`."""
+    """Every route, with channels and agent ids as agents name them:
+    `{"organization": {"agent", "mode"} | None, "channels": {name: {"agent",
+    "mode"}}, "topics": {(channel, topic): agent}}`. A channel Zulip no
+    longer has shows as its id."""
     found = _rho.zulip_routes()
     wide = lambda route: route and {**route, "agent": label(route["agent"])}
     return {
         "organization": wide(found["organization"]),
-        "streams": {stream: wide(route) for stream, route in found["streams"].items()},
-        "topics": {topic: label(agent) for topic, agent in found["topics"].items()},
+        "channels": {_shown(stream): wide(route) for stream, route in found["streams"].items()},
+        "topics": {(_shown(stream), topic): label(agent) for (stream, topic), agent in found["topics"].items()},
     }
+
+
+def channel_name(stream: int) -> str:
+    """A channel's name, as Zulip names it now."""
+    names = _known()
+    if stream not in names:
+        _refresh()
+        names = _known()
+    return names[stream]
+
+
+def _shown(stream: int):
+    return (_names or {}).get(stream, stream)
+
+
+def _channel_id(name: str | None) -> int | None:
+    """The id of the channel `name` names now, read again from Zulip when
+    no channel known has that name."""
+    if name is None:
+        return None
+    for refreshed in (False, True):
+        if refreshed:
+            _refresh()
+        found = [id for id, known in _known().items() if known == name]
+        if found:
+            return found[0]
+    raise KeyError(f"no channel #{name}")
+
+
+def _known() -> dict[int, str]:
+    if _names is None:
+        _refresh()
+    return _names
+
+
+def _refresh() -> None:
+    """Read the channels again, on the workset loop, which the poll runs
+    on; a caller there must wait for the poll instead."""
+    from . import _boot
+
+    try:
+        on_loop = asyncio.get_running_loop() is _boot._loop
+    except RuntimeError:
+        on_loop = False
+    if on_loop:
+        if _names is None:
+            raise RuntimeError("rho.zulip has not read the channels yet")
+        return
+    asyncio.run_coroutine_threadsafe(_read_channels(), _boot._loop).result(30)
+
+
+async def _read_channels() -> None:
+    global _names
+    found = await rho_zulip.call("GET", "streams")
+    names = {stream["stream_id"]: stream["name"] for stream in found["streams"]}
+    for stream in (await rho_zulip.call("GET", "users/me/subscriptions"))["subscriptions"]:
+        names[stream["stream_id"]] = stream["name"]
+    _names = names
+
+
+def _rename(event: dict) -> None:
+    """Keep `_names` as Zulip's `stream` and `subscription` events say."""
+    global _names
+    if _names is None:
+        return
+    kind, op = event.get("type"), event.get("op")
+    if kind == "stream" and op == "update" and event.get("property") == "name":
+        _names[event["stream_id"]] = event["value"]
+    elif (kind, op) in (("stream", "create"), ("subscription", "add")):
+        for stream in event.get("streams", event.get("subscriptions", [])):
+            _names[stream["stream_id"]] = stream["name"]
+    elif (kind, op) == ("stream", "delete"):
+        for stream in event.get("streams", []):
+            _names.pop(stream["stream_id"], None)
 
 
 async def edited(event: dict) -> dict | None:
@@ -216,22 +299,22 @@ async def edited(event: dict) -> dict | None:
 
 def render(event: dict) -> str:
     """An event as an agent reads it: where it is first, so the agent can
-    answer there."""
+    answer there, by channel name, topic and message id."""
     kind = event["type"]
     if kind == "rho_truncated":
         return "[Zulip] The agent host lost Zulip events. Read your topics again with `rho_zulip.call(\"GET\", \"messages\", ...)`."
     if kind == "subscription":
-        streams = ", ".join(f"#{stream['name']} ({stream['stream_id']})" for stream in event.get("subscriptions", []))
+        streams = ", ".join(f"#{stream['name']}" for stream in event.get("subscriptions", []))
         return f"[Zulip {streams}] The bot was added to this channel."
     if kind == "reaction":
         did, to = ("reacted with", "to") if event["op"] == "add" else ("removed", "from")
-        return f"[Zulip stream {event['stream_id']} topic {event['subject']}, id {event['message_id']}] user {event['user_id']} {did} :{event['emoji_name']}: {to} your post."
+        return f"[Zulip #{event['display_recipient']} topic {event['subject']}, id {event['message_id']}] user {event['user_id']} {did} :{event['emoji_name']}: {to} your post."
     message = event["message"]
-    where = f"#{message.get('display_recipient')} ({message['stream_id']}) topic {message['subject']}"
+    where = f"#{message['display_recipient']} topic {message['subject']}, id {message['id']}"
     sender = f"{message.get('sender_full_name')} ({message['sender_id']})"
     if "previous_content" in event:
-        return f"[Zulip {where}, id {message['id']}, edited by {sender}]\n{message['content']}\n[before the edit]\n{event['previous_content']}"
-    return f"[Zulip {where}, id {message['id']}, from {sender}]\n{message['content']}"
+        return f"[Zulip {where}, edited by {sender}]\n{message['content']}\n[before the edit]\n{event['previous_content']}"
+    return f"[Zulip {where}, from {sender}]\n{message['content']}"
 
 
 async def _posted(arguments: dict, reply: dict) -> None:
@@ -288,8 +371,13 @@ async def _serve() -> None:
                 _bot = (await rho_zulip.call("GET", "users/me"))["user_id"]
                 subscriptions = await rho_zulip.call("GET", "users/me/subscriptions")
                 _subscribed.update(stream["stream_id"] for stream in subscriptions["subscriptions"])
+                await _read_channels()
             batch, first = first or await events.poll(), []
             for event in batch:
+                if event.get("type") == "rho_truncated":
+                    # Renames may be among the lost events.
+                    await _read_channels()
+                _rename(event)
                 if event.get("type") == "subscription" and event.get("op") in ("add", "remove"):
                     ids = {stream["stream_id"] for stream in event.get("subscriptions", [])}
                     if event["op"] == "add":

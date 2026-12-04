@@ -2124,6 +2124,34 @@ assert _rho.zulip_owner(stream_id, renamed) == main and _rho.zulip_routes()["top
 await say(person, "POST", f"messages/{{post}}/reactions", emoji_name="eyes")
 assert (await next_event("reaction"))["subject"] == renamed
 
+# Zulip matches topic names in any case: so does the route.
+await say(person, "POST", "messages", type="stream", to=stream, topic=renamed.upper(), content="SHOUTING")
+assert (await next_event("message"))["message"]["content"] == "SHOUTING"
+
+# Routed by its name, a channel keeps its route through a rename, and
+# later headers show the new name.
+# The test host names no agents: ids stand for themselves.
+zulip.resolve = zulip.label = lambda handle: handle
+zulip.route(main, stream, mode="all")
+assert _rho.zulip_routes()["streams"][stream_id]["mode"] == "all"
+new_name = stream + "-renamed"
+await say(admin, "PATCH", f"streams/{{stream_id}}", new_name=new_name)
+try:
+    deadline = time.monotonic() + 10
+    while zulip._names.get(stream_id) != new_name and time.monotonic() < deadline:
+        await asyncio.sleep(0.1)
+    await say(person, "POST", "messages", type="stream", to=new_name, topic="after the rename", content="no mention")
+    after = await next_event("message")
+    assert zulip.render(after).startswith(f"[Zulip #{{new_name}} topic after the rename, id {{after['message']['id']}}, from "), zulip.render(after)
+    await say(person, "POST", f"messages/{{post}}/reactions", emoji_name="rocket")
+    assert zulip.render(await next_event("reaction")).startswith(f"[Zulip #{{new_name}} topic {{renamed}}, id {{post}}]")
+    assert zulip.routes()["channels"][new_name]["mode"] == "all"
+finally:
+    await say(admin, "PATCH", f"streams/{{stream_id}}", new_name=stream)
+_rho.zulip_unroute(stream_id)
+while zulip._names.get(stream_id) != stream:
+    await asyncio.sleep(0.1)
+
 # The person shares a file in the topic, and the agent downloads it.
 uploaded = (await person.post("user_uploads", files={{"file": ("notes.txt", b"rollout notes")}})).json()
 await say(person, "POST", "messages", type="stream", to=stream, topic=renamed, content=f"[notes.txt]({{uploaded['url']}})")

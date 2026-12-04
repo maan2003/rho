@@ -69,7 +69,7 @@ async fn a_mention_routes_its_topic_so_what_follows_arrives() {
     );
     // The same name in another stream is another topic.
     assert_eq!(hears(&routes, &message(4, "deploy", false)).await, None);
-    assert_eq!(hears(&routes, &message(3, "Deploy", false)).await, None);
+    assert_eq!(hears(&routes, &message(3, "deploy-2", false)).await, None);
 }
 
 #[tokio::test]
@@ -220,4 +220,50 @@ async fn routes_and_unroutes_list_as_they_are() {
         }
     );
     assert_eq!(routes.owner(Some(8), None), None);
+}
+
+#[tokio::test]
+async fn a_topic_is_one_whatever_the_case_of_its_name() {
+    let db = db().await;
+    let routes = Routes::of(&db);
+    routes.route_topic(3, "Release", agent(1)).await;
+    // Zulip shows "release" as the same topic: the route hears it, and
+    // gives the name the message has.
+    assert_eq!(
+        routes
+            .who_hears(&message(3, "release", false), BOT, false)
+            .await,
+        Some((agent(1), topic(3, "release")))
+    );
+    assert_eq!(routes.owner(Some(3), Some("RELEASE")), Some(agent(1)));
+    // A post in another case of the name keeps the topic's route.
+    assert_eq!(routes.posted(60, 3, "rElease", agent(2)).await, agent(1));
+
+    // Renamed whole, by a name in another case: the route moves.
+    routes
+        .moved((3, "RELEASE"), (3, "shipped"), &[60], Moved::All)
+        .await;
+    assert_eq!(routes.owner(Some(3), Some("Shipped")), Some(agent(1)));
+    assert_eq!(routes.owner(Some(3), Some("release")), None);
+    // Renamed in case only: the same topic, listed by its new name.
+    routes
+        .moved((3, "shipped"), (3, "Shipped"), &[], Moved::All)
+        .await;
+    assert_eq!(
+        routes.all().topics,
+        vec![((3, "Shipped".to_owned()), agent(1))]
+    );
+    routes.unroute_topic(3, "SHIPPED").await;
+    assert_eq!(routes.all().topics, vec![]);
+}
+
+#[test]
+fn topic_names_fold_as_postgres_upper_does() {
+    let same = |a: &str, b: &str| TopicKey::of(a) == TopicKey::of(b);
+    assert!(same("Straße", "STRAẞE"));
+    assert!(same("Ärger", "ärger"));
+    // UPPER maps one character to one: "ß" is not "SS", nor "ﬁ" "FI".
+    assert!(!same("Straße", "STRASSE"));
+    assert!(!same("ﬁx", "FIX"));
+    assert!(!same("release", "release "));
 }

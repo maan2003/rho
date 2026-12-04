@@ -79,7 +79,7 @@ async def download(path: str, *, timeout: float = 300) -> bytes:
 class Events:
     """The host's Zulip events in order, one long poll at a time, from the
     first poll on, as Zulip's event queue gives them: `message`,
-    `update_message`, `reaction`, `subscription`. `{"type":
+    `update_message`, `reaction`, `subscription`, `stream`. `{"type":
     "rho_truncated"}` comes first in a batch when the host lost events
     before it, such as when Zulip dropped its queue."""
 

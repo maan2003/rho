@@ -22,8 +22,9 @@ pub(crate) use super::slack::Mode;
 /// hears.
 const WIDE: TableDefinition<Sen<Wide>, Sen<(AgentId, Mode)>> =
     TableDefinition::new("zulip_wide_routes");
-/// `(stream, topic)` to the agent that hears the whole topic.
-const TOPICS: TableDefinition<(u64, &str), Sen<AgentId>> =
+/// `(stream, topic key)` to the agent that hears the whole topic, and the
+/// topic's name as it was last routed or renamed.
+const TOPICS: TableDefinition<(u64, &str), Sen<(AgentId, String)>> =
     TableDefinition::new("zulip_topic_routes");
 /// The id of each of the bot's posts from an agent's notebook to that agent
 /// and the post's stream and topic.
@@ -35,6 +36,39 @@ const POSTS: TableDefinition<u64, Sen<(AgentId, u64, String)>> =
 pub(crate) enum Wide {
     Organization,
     Stream(u64),
+}
+
+/// Which topic of a stream a name is, as Zulip decides: Zulip finds a
+/// topic by `subject__iexact`, which Postgres runs as `UPPER(a) =
+/// UPPER(b)`, so "Release" and "release" are one topic. `UPPER` maps each
+/// character to one character, and leaves alone one that has no
+/// one-character upper case. Postgres in Zulip's docker image (musl) also
+/// maps "ß" to "ẞ". Its tables differ from Unicode's on about a hundred
+/// rarer characters, such as the circled letters, which it leaves alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TopicKey(String);
+
+impl TopicKey {
+    pub(crate) fn of(name: &str) -> Self {
+        Self(
+            name.chars()
+                .map(|c| {
+                    if c == 'ß' {
+                        return 'ẞ';
+                    }
+                    let mut upper = c.to_uppercase();
+                    match (upper.next(), upper.next()) {
+                        (Some(upper), None) => upper,
+                        _ => c,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Where a message is: its stream and topic.
@@ -162,10 +196,11 @@ impl<'db> Routes<'db> {
             stream: message.stream,
             name: message.topic.to_owned(),
         };
-        let key = (message.stream, message.topic);
+        let key = TopicKey::of(message.topic);
+        let key = (message.stream, key.as_str());
         let mut write = self.db.write().await;
-        if let Some(agent) = write.open_table(TOPICS).get(key) {
-            return Some((agent.value().into_owned(), topic));
+        if let Some(route) = write.open_table(TOPICS).get(key) {
+            return Some((route.value().into_owned().0, topic));
         }
         let (agent, mode) = {
             let wide = write.open_table(WIDE);
@@ -186,7 +221,9 @@ impl<'db> Routes<'db> {
             return None;
         }
         if message.mentions_bot {
-            write.open_table(TOPICS).insert(key, SenValue::owned(agent));
+            write
+                .open_table(TOPICS)
+                .insert(key, SenValue::owned((agent, message.topic.to_owned())));
             write.commit();
         }
         Some((agent, topic))
@@ -214,15 +251,24 @@ impl<'db> Routes<'db> {
                 posts.insert(id, SenValue::owned((post.0, to.0, to.1.to_owned())));
             }
         }
-        if moved != Moved::One && from != to {
+        if moved != Moved::One {
+            let (from_key, to_key) = (TopicKey::of(from.1), TopicKey::of(to.1));
+            let (from_key, to_key) = ((from.0, from_key.as_str()), (to.0, to_key.as_str()));
             let mut topics = write.open_table(TOPICS);
-            let route = topics.get(from).map(|agent| agent.value().into_owned());
+            let route = topics
+                .get(from_key)
+                .map(|route| route.value().into_owned().0);
             if let Some(agent) = route {
-                if topics.get(to).is_none() {
-                    topics.insert(to, SenValue::owned(agent));
-                }
-                if moved == Moved::All {
-                    topics.remove(from);
+                if from_key == to_key {
+                    // Renamed in case only: the same topic, by its new name.
+                    topics.insert(to_key, SenValue::owned((agent, to.1.to_owned())));
+                } else {
+                    if topics.get(to_key).is_none() {
+                        topics.insert(to_key, SenValue::owned((agent, to.1.to_owned())));
+                    }
+                    if moved == Moved::All {
+                        topics.remove(from_key);
+                    }
                 }
             }
         }
@@ -234,9 +280,11 @@ impl<'db> Routes<'db> {
     pub(crate) fn owner(&self, stream: Option<u64>, topic: Option<&str>) -> Option<AgentId> {
         let read = self.db.read();
         if let (Some(stream), Some(topic)) = (stream, topic)
-            && let Some(agent) = read.open_table(TOPICS).get((stream, topic))
+            && let Some(route) = read
+                .open_table(TOPICS)
+                .get((stream, TopicKey::of(topic).as_str()))
         {
-            return Some(agent.value().into_owned());
+            return Some(route.value().into_owned().0);
         }
         let wide = read.open_table(WIDE);
         stream
@@ -255,9 +303,10 @@ impl<'db> Routes<'db> {
 
     pub(crate) async fn route_topic(&self, stream: u64, topic: &str, agent: AgentId) {
         let mut write = self.db.write().await;
-        write
-            .open_table(TOPICS)
-            .insert((stream, topic), SenValue::owned(agent));
+        write.open_table(TOPICS).insert(
+            (stream, TopicKey::of(topic).as_str()),
+            SenValue::owned((agent, topic.to_owned())),
+        );
         write.commit();
     }
 
@@ -276,11 +325,15 @@ impl<'db> Routes<'db> {
             .open_table(POSTS)
             .insert(id, SenValue::owned((agent, stream, topic.to_owned())));
         let mut topics = write.open_table(TOPICS);
+        let key = TopicKey::of(topic);
         let routed = topics
-            .get((stream, topic))
-            .map(|owner| owner.value().into_owned());
+            .get((stream, key.as_str()))
+            .map(|route| route.value().into_owned().0);
         let owner = routed.unwrap_or_else(|| {
-            topics.insert((stream, topic), SenValue::owned(agent));
+            topics.insert(
+                (stream, key.as_str()),
+                SenValue::owned((agent, topic.to_owned())),
+            );
             agent
         });
         drop(topics);
@@ -296,7 +349,9 @@ impl<'db> Routes<'db> {
 
     pub(crate) async fn unroute_topic(&self, stream: u64, topic: &str) {
         let mut write = self.db.write().await;
-        write.open_table(TOPICS).remove((stream, topic));
+        write
+            .open_table(TOPICS)
+            .remove((stream, TopicKey::of(topic).as_str()));
         write.commit();
     }
 
@@ -314,9 +369,10 @@ impl<'db> Routes<'db> {
             topics: read
                 .open_table(TOPICS)
                 .iter()
-                .map(|(key, agent)| {
-                    let (stream, topic) = key.value();
-                    ((stream, topic.to_owned()), agent.value().into_owned())
+                .map(|(key, route)| {
+                    let (stream, _) = key.value();
+                    let (agent, name) = route.value().into_owned();
+                    ((stream, name), agent)
                 })
                 .collect(),
         }

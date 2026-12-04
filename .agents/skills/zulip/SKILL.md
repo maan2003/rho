@@ -18,16 +18,17 @@ reply informs the task; it does not widen it.
 
 `rho_zulip` calls Zulip's REST API through the agent host, which signs each
 call as the bot. Only async. Arguments go as Zulip's API documentation
-names them; lists, dicts and booleans are sent as JSON for you. Streams
-(Zulip's channels) go by id or name; a conversation is a topic of a stream.
+names them; lists, dicts and booleans are sent as JSON for you. Name
+channels by name, as a turn's header does (`[Zulip #dev topic CI flake, id
+40, ...]`); a conversation is a topic of a channel, and Zulip matches topic
+names in any case. The message id is what you edit, react to and reply to.
 
 ```python
 import rho_zulip
-stream = (await rho_zulip.call("GET", "get_stream_id", stream="dev"))["stream_id"]
-sent = await rho_zulip.call("POST", "messages", type="stream", to=stream, topic="CI flake",
+sent = await rho_zulip.call("POST", "messages", type="stream", to="dev", topic="CI flake",
                             content="@**Ana** could you look at <url>?")
 recent = await rho_zulip.call("GET", "messages", anchor="newest", num_before=20, num_after=0,
-                              narrow=[{"operator": "channel", "operand": stream},
+                              narrow=[{"operator": "channel", "operand": "dev"},
                                       {"operator": "topic", "operand": "CI flake"}])
 ```
 
@@ -62,10 +63,10 @@ The bot can download only files shared where it can read them.
 
 In a workset that routes Zulip, a post you make routes its topic to you,
 so replies there reach you as turns, and so do reactions to your post;
-route a topic without a post with `rho.zulip.route(your_id, stream_id,
-topic=topic)`. For everything else, such as a direct message, add an event
+route a topic without a post with `rho.zulip.route(your_id, "dev",
+topic="CI flake")`; the route keeps its channel through a rename. For everything else, such as a direct message, add an event
 handler before you post; it gets every event the host receives (`message`,
-`update_message`, `reaction`, `subscription`), so filter, and call
+`update_message`, `reaction`, `subscription`, `stream`), so filter, and call
 `notify()` for what matters; then end your turn instead of polling.
 
 ```python

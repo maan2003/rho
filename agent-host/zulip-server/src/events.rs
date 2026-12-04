@@ -5,10 +5,11 @@
 //! with `/rho/events`.
 //!
 //! The queue hears messages of every public channel (`all_public_streams`)
-//! and, as Zulip sends them, edits and moves, reactions and the bot's
-//! subscriptions. When Zulip drops the queue, the host registers another
-//! and says so with `{"type": "rho_truncated"}`: events in between are
-//! lost, and the agent reads Zulip itself.
+//! and, as Zulip sends them, edits and moves, reactions, the bot's
+//! subscriptions, and channels created, renamed and deleted. When Zulip drops
+//! the queue, the host registers another and says so with `{"type":
+//! "rho_truncated"}`: events in between are lost, and the agent reads Zulip
+//! itself.
 
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 use crate::{Credentials, CredentialsProvider, Events};
 
 /// The event types the queue asks for.
-const EVENT_TYPES: &str = r#"["message","update_message","reaction","subscription"]"#;
+const EVENT_TYPES: &str = r#"["message","update_message","reaction","subscription","stream"]"#;
 
 /// How long one poll of the queue may take: Zulip answers within about a
 /// minute, with a heartbeat if nothing happened.

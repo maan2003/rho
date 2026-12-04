@@ -14,12 +14,16 @@ from rho import workset, zulip
 BOT = 11
 
 
+#: The channels' names when a test starts, by id.
+CHANNELS = {3: "general", 4: "done", 5: "ops-old", 8: "elsewhere"}
+
+
 def message(id, content, topic="deploy", stream=3, sender=9, mentioned=False):
     return {
         "type": "message",
         "flags": ["mentioned"] if mentioned else [],
         "message": {"id": id, "type": "stream", "sender_id": sender, "sender_full_name": "Alice",
-                    "stream_id": stream, "display_recipient": "general", "subject": topic, "content": content},
+                    "stream_id": stream, "display_recipient": CHANNELS[stream], "subject": topic, "content": content},
     }
 
 
@@ -47,6 +51,8 @@ class FakeHost:
 
     def __init__(self, test, batches, edited=None, first_in_topic=None):
         self.batches = list(batches)
+        #: The public channels Zulip has, by id.
+        self.channels = dict(CHANNELS)
         self.polls = 0
         self.log = []
         originals = (rho_zulip.Events.poll, rho_zulip.call)
@@ -72,6 +78,8 @@ class FakeHost:
                 return {"result": "success", "messages": [{"id": first_in_topic}]}
             if path == "get_stream_id":
                 return {"result": "success", "stream_id": 7}
+            if path == "streams":
+                return {"result": "success", "streams": [{"stream_id": id, "name": name} for id, name in self.channels.items()]}
             if path.startswith("streams/"):
                 return {"result": "success", "stream": {"name": f"stream {path[8:]}"}}
             return {"result": "success"}
@@ -97,6 +105,7 @@ class ZulipCase(WorksetCase):
         zulip._subscribed.clear()
         zulip._joining.clear()
         zulip._started.clear()
+        zulip._names = None
         self.host = FakeHost(self, self.batches, self.edited, self.first_in_topic)
         super().setUp()
 
@@ -141,7 +150,7 @@ class Routing(ZulipCase):
             (self.child, "message", 50),
         ])
         # A reaction comes with where the post is now.
-        self.assertEqual(got[4][1], {**reaction(45), "stream_id": 4, "subject": "done"})
+        self.assertEqual(got[4][1], {**reaction(45), "stream_id": 4, "subject": "done", "display_recipient": "done"})
         # An edit comes as the message as Zulip has it now, with the text before.
         self.assertEqual(got[6][1], {"type": "message", "message": EDITED, "flags": ["mentioned"], "previous_content": "hi"})
         # Rust was asked about each message, each reaction and the edit,
@@ -159,23 +168,24 @@ class Routing(ZulipCase):
         ])
         self.assertEqual(
             zulip.render(got[4][1]),
-            "[Zulip stream 4 topic done, id 45] user 9 reacted with :tada: to your post.",
+            "[Zulip #done topic done, id 45] user 9 reacted with :tada: to your post.",
         )
         self.assertEqual(
             zulip.render(got[5][1]),
-            "[Zulip stream 4 topic done, id 45] user 9 removed :tada: from your post.",
+            "[Zulip #done topic done, id 45] user 9 removed :tada: from your post.",
         )
         self.assertEqual(
             zulip.render(got[6][1]),
-            "[Zulip #general (3) topic deploy, id 50, edited by Alice (9)]\n@**roboman** hi\n[before the edit]\nhi",
+            "[Zulip #general topic deploy, id 50, edited by Alice (9)]\n@**roboman** hi\n[before the edit]\nhi",
         )
-        self.assertEqual(zulip.render(got[1][1]), "[Zulip #ops (6)] The bot was added to this channel.")
+        self.assertEqual(zulip.render(got[1][1]), "[Zulip #ops] The bot was added to this channel.")
 
     def test_the_cursor_is_set_before_zulip_says_who_the_bot_is(self):
-        wait_for(lambda: len(self.host.log) >= 4, "four host calls")
+        wait_for(lambda: len(self.host.log) >= 6, "six host calls")
         self.assertEqual(
-            self.host.log[:4],
-            [("poll", 0), ("GET", "users/me", {}), ("GET", "users/me/subscriptions", {}), ("poll", 20)],
+            self.host.log[:6],
+            [("poll", 0), ("GET", "users/me", {}), ("GET", "users/me/subscriptions", {}),
+             ("GET", "streams", {}), ("GET", "users/me/subscriptions", {}), ("poll", 20)],
         )
 
     def test_a_second_router_is_refused(self):
@@ -239,6 +249,61 @@ class Posting(ZulipCase):
         self.assertEqual(self.state.zulip_posts, [])
 
 
+class Channels(ZulipCase):
+    """Agents name channels; routes keep their ids, so a rename keeps them,
+    and later headers show the new name."""
+
+    init = ROUTING
+    batches = [[message(40, "@**roboman** hi", stream=5, topic="t")]]
+    renamed = [
+        {"type": "stream", "op": "update", "property": "name", "value": "ops", "name": "ops-old", "stream_id": 5},
+        dict(message(41, "after the rename", stream=5, topic="t"), message={**message(41, "after the rename", stream=5, topic="t")["message"], "display_recipient": "ops"}),
+        reaction(45),
+    ]
+
+    def seed(self, state):
+        self.main = add_agent(state, claude(), cwd="/")
+        state.zulip_routes = {40: (self.main, 5, "t"), 41: (self.main, 5, "t"), ("reaction", 45): (self.main, 5, "t")}
+
+    def test_a_route_by_name_keeps_its_channel_through_a_rename(self):
+        got = workset.namespace["got"]
+        wait_for(lambda: len(got) == 1, "the first message")
+        zulip.route(self.main, "ops-old", mode="all")
+        self.host.channels[5] = "ops"
+        self.host.batches.append(self.renamed)
+        wait_for(lambda: len(got) == 3, "three routed events")
+        self.assertEqual([args for name, args in self.state.calls if name == "zulip_route"], [(self.main, 5, None, "all")])
+        # After the rename the new name names the channel, and the old one
+        # names none.
+        zulip.route(self.main, "ops", topic="t")
+        self.assertEqual([args for name, args in self.state.calls if name == "zulip_route"][1], (self.main, 5, "t", None))
+        with self.assertRaises(KeyError):
+            zulip.owner("ops-old")
+        self.assertEqual(
+            [zulip.render(event).splitlines()[0] for _, event in got],
+            ["[Zulip #ops-old topic t, id 40, from Alice (9)]",
+             "[Zulip #ops topic t, id 41, from Alice (9)]",
+             "[Zulip #ops topic t, id 45] user 9 reacted with :tada: to your post."],
+        )
+        self.state.zulip_table = {"organization": None, "streams": {5: {"agent": self.main, "mode": "all"}, 99: {"agent": self.main, "mode": "all"}},
+                                  "topics": {(5, "t"): self.main}}
+        label = f"eng-{self.main}"
+        self.assertEqual(zulip.routes(), {
+            "organization": None,
+            "channels": {"ops": {"agent": label, "mode": "all"}, 99: {"agent": label, "mode": "all"}},
+            "topics": {("ops", "t"): label},
+        })
+
+    def test_a_channel_no_event_told_of_is_read_again_from_zulip(self):
+        got = workset.namespace["got"]
+        wait_for(lambda: len(got) == 1, "the first message")
+        self.host.channels[9] = "brand-new"
+        zulip.route(self.main, "brand-new")
+        self.assertEqual([args for name, args in self.state.calls if name == "zulip_route"], [(self.main, 9, None, None)])
+        with self.assertRaises(KeyError):
+            zulip.route(self.main, "nowhere")
+
+
 class Naming(ZulipCase):
     """Agents name each other "eng-<id>"; the routes keep bare ids."""
 
@@ -246,14 +311,15 @@ class Naming(ZulipCase):
         self.main = add_agent(state, claude(), cwd="/")
 
     def test_routes_take_and_give_agent_ids_as_agents_write_them(self):
-        zulip.route(f"eng-{self.main}", 3)
-        zulip.route(self.main, 3, topic="deploy")
+        zulip._names = {3: "general"}
+        zulip.route(f"eng-{self.main}", "general")
+        zulip.route(self.main, "general", topic="deploy")
         zulip.route(f"eng-{self.main[:4]}", mode="all")
         routed = [args for name, args in self.state.calls if name == "zulip_route"]
         self.assertEqual(routed, [(self.main, 3, None, None), (self.main, 3, "deploy", None), (self.main, None, None, "all")])
-        self.assertIsNone(zulip.owner(3))
+        self.assertIsNone(zulip.owner("general"))
         self.state.zulip_owner = self.main
-        self.assertEqual(zulip.owner(3), f"eng-{self.main}")
+        self.assertEqual(zulip.owner("general"), f"eng-{self.main}")
         self.state.zulip_table = {
             "organization": {"agent": self.main, "mode": "mentions"},
             "streams": {3: {"agent": self.main, "mode": "all"}},
@@ -262,6 +328,6 @@ class Naming(ZulipCase):
         label = f"eng-{self.main}"
         self.assertEqual(zulip.routes(), {
             "organization": {"agent": label, "mode": "mentions"},
-            "streams": {3: {"agent": label, "mode": "all"}},
-            "topics": {(3, "deploy"): label},
+            "channels": {"general": {"agent": label, "mode": "all"}},
+            "topics": {("general", "deploy"): label},
         })

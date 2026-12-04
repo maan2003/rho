@@ -273,9 +273,14 @@ zulip init`; until then, nothing reaches Zulip.
 
 A workset routes Zulip as it routes Slack (`rho.zulip.route_messages`),
 with its own routes beside Slack's in `workset.redb`, and the same rules,
-with Zulip's names: the organization for the workspace, a stream (by id)
-for a channel, a topic of a stream for a thread. `top_level` hears each
-message that starts a topic. Zulip lets people rename a topic or move it
+with Zulip's names: the organization for the workspace, a channel for a
+channel, a topic of a channel for a thread. Agents name channels by name,
+in routes and in the headers they read, and messages by id; the routes
+keep each channel's id, so a renamed channel keeps its routes, and the
+workset keeps the names current from Zulip's channel events. A topic is
+its name in any case, as Zulip compares it (`UPPER` in Postgres), and is
+listed by the name it last had. `top_level` hears each message that starts
+a topic. Zulip lets people rename a topic or move it
 to another stream, so a topic route follows its topic when the whole topic
 moves, and covers both topics when a topic is split from a message on;
 a post keeps its writer wherever it moves. Zulip sends a reaction only to
