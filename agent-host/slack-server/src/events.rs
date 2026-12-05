@@ -65,7 +65,7 @@ impl Events {
 
     /// The envelopes after `cursor`, waiting up to `timeout` for the first.
     /// No cursor means "from now".
-    pub(crate) async fn wait(&self, cursor: Option<&str>, timeout: Duration) -> Value {
+    pub async fn wait(&self, cursor: Option<&str>, timeout: Duration) -> Value {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut after = None;
         let mut truncated = false;

@@ -54,6 +54,7 @@ senax-encoder.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 slack-server.workspace = true
+zulip-server.workspace = true
 tempfile.workspace = true
 tikv-jemalloc-ctl = "0.7"
 tikv-jemallocator = { version = "0.7", features = [

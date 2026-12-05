@@ -28,6 +28,7 @@ use crate::ipc::workset::{ChatKind, Message, PyReply, PyRequest, encode};
 use crate::record::{AgentSpec, Runtime};
 use crate::worker::permissions::{self, PERMISSIONS, Permissions};
 use crate::worker::slack::{self, Routes};
+use crate::worker::zulip;
 
 /// How long a hook may take before the loop goes on without it.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -398,6 +399,13 @@ fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.add_function(pyo3::wrap_pyfunction!(slack_unroute, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(slack_posted, &module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(slack_routes, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(zulip_who_hears, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(zulip_owner, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(zulip_route, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(zulip_unroute, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(zulip_posted, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(zulip_moved, &module)?)?;
+    module.add_function(pyo3::wrap_pyfunction!(zulip_routes, &module)?)?;
     Ok(module)
 }
 
@@ -1269,6 +1277,7 @@ fn workset_db(py: Python<'_>) -> PyResult<&'static rho_db::RhoDb> {
         WORKSET_DB.get_or_init(|| {
             let db = rho_db::RhoDb::open(path.as_std_path());
             host.runtime.block_on(Routes::create_tables(&db));
+            host.runtime.block_on(zulip::Routes::create_tables(&db));
             db
         })
     }))
@@ -1411,6 +1420,168 @@ fn slack_routes(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         threads.set_item((channel, thread), agent.encoded().to_string())?;
     }
     out.set_item("threads", threads)?;
+    Ok(out)
+}
+
+// -- the workset's Zulip routes ----------------------------------------------
+
+/// Run `work` on the Zulip routes without the GIL.
+fn on_zulip_routes<T: Send>(
+    py: Python<'_>,
+    work: impl AsyncFnOnce(zulip::Routes<'static>) -> T + Send,
+) -> PyResult<T> {
+    let routes = zulip::Routes::of(workset_db(py)?);
+    let runtime = &host()?.runtime;
+    Ok(py.detach(|| runtime.block_on(work(routes))))
+}
+
+fn zulip_wide(stream: Option<u64>) -> zulip::Wide {
+    match stream {
+        Some(stream) => zulip::Wide::Stream(stream),
+        None => zulip::Wide::Organization,
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (event, bot_user, starts_topic = false))]
+fn zulip_who_hears(
+    py: Python<'_>,
+    event: Bound<'_, PyAny>,
+    bot_user: u64,
+    starts_topic: bool,
+) -> PyResult<Option<(String, u64, String)>> {
+    let event: serde_json::Value = pythonize::depythonize(&event)
+        .map_err(|error| PyValueError::new_err(format!("not a Zulip event: {error}")))?;
+    let to = on_zulip_routes(py, async move |routes| {
+        routes.who_hears(&event, bot_user, starts_topic).await
+    })?;
+    Ok(to.map(|(agent, topic)| (agent.encoded().to_string(), topic.stream, topic.name)))
+}
+
+#[pyfunction]
+#[pyo3(signature = (stream = None, topic = None))]
+fn zulip_owner(
+    py: Python<'_>,
+    stream: Option<u64>,
+    topic: Option<&str>,
+) -> PyResult<Option<String>> {
+    let routes = zulip::Routes::of(workset_db(py)?);
+    Ok(routes
+        .owner(stream, topic)
+        .map(|agent| agent.encoded().to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (agent, stream = None, topic = None, mode = None))]
+fn zulip_route(
+    py: Python<'_>,
+    agent: &str,
+    stream: Option<u64>,
+    topic: Option<String>,
+    mode: Option<&str>,
+) -> PyResult<()> {
+    let agent = agent_id(agent)?;
+    match (stream, topic, mode) {
+        (Some(stream), Some(topic), None) => on_zulip_routes(py, async move |routes| {
+            routes.route_topic(stream, &topic, agent).await
+        }),
+        (_, Some(_), Some(_)) => Err(PyValueError::new_err(
+            "a topic route hears its whole topic: it takes no mode",
+        )),
+        (None, Some(_), None) => Err(PyValueError::new_err("a topic is in a stream")),
+        (stream, None, mode) => {
+            let mode = zulip::Mode::parse(mode.unwrap_or("mentions")).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "a mode is \"mentions\", \"top_level\" or \"all\", not {mode:?}"
+                ))
+            })?;
+            on_zulip_routes(py, async move |routes| {
+                routes.route_wide(zulip_wide(stream), agent, mode).await
+            })
+        }
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (stream = None, topic = None))]
+fn zulip_unroute(py: Python<'_>, stream: Option<u64>, topic: Option<String>) -> PyResult<()> {
+    match (stream, topic) {
+        (Some(stream), Some(topic)) => on_zulip_routes(py, async move |routes| {
+            routes.unroute_topic(stream, &topic).await
+        }),
+        (None, Some(_)) => Err(PyValueError::new_err("a topic is in a stream")),
+        (stream, None) => on_zulip_routes(py, async move |routes| {
+            routes.unroute_wide(zulip_wide(stream)).await
+        }),
+    }
+}
+
+#[pyfunction]
+fn zulip_posted(
+    py: Python<'_>,
+    message_id: u64,
+    stream: u64,
+    topic: String,
+    agent: &str,
+) -> PyResult<String> {
+    let agent = agent_id(agent)?;
+    let owner = on_zulip_routes(py, async move |routes| {
+        routes.posted(message_id, stream, &topic, agent).await
+    })?;
+    Ok(owner.encoded().to_string())
+}
+
+#[pyfunction]
+fn zulip_moved(
+    py: Python<'_>,
+    from_stream: u64,
+    from_topic: String,
+    to_stream: u64,
+    to_topic: String,
+    message_ids: Vec<u64>,
+    propagate_mode: &str,
+) -> PyResult<()> {
+    let moved = zulip::Moved::parse(propagate_mode).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "a propagate_mode is \"change_one\", \"change_later\" or \"change_all\", not {propagate_mode:?}"
+        ))
+    })?;
+    on_zulip_routes(py, async move |routes| {
+        routes
+            .moved(
+                (from_stream, &from_topic),
+                (to_stream, &to_topic),
+                &message_ids,
+                moved,
+            )
+            .await
+    })
+}
+
+#[pyfunction]
+fn zulip_routes(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let all = zulip::Routes::of(workset_db(py)?).all();
+    let route = |agent: AgentId, mode: zulip::Mode| -> PyResult<Bound<'_, PyDict>> {
+        let row = PyDict::new(py);
+        row.set_item("agent", agent.encoded().to_string())?;
+        row.set_item("mode", mode.name())?;
+        Ok(row)
+    };
+    let out = PyDict::new(py);
+    out.set_item("organization", py.None())?;
+    let streams = PyDict::new(py);
+    for (scope, agent, mode) in all.wide {
+        match scope {
+            zulip::Wide::Organization => out.set_item("organization", route(agent, mode)?)?,
+            zulip::Wide::Stream(stream) => streams.set_item(stream, route(agent, mode)?)?,
+        }
+    }
+    out.set_item("streams", streams)?;
+    let topics = PyDict::new(py);
+    for ((stream, topic), agent) in all.topics {
+        topics.set_item((stream, topic), agent.encoded().to_string())?;
+    }
+    out.set_item("topics", topics)?;
     Ok(out)
 }
 
@@ -1706,5 +1877,322 @@ assert routes == {{
         let (output, error) = runtime.block_on(eval(code)).unwrap();
         assert_eq!(error, None, "{output}");
         assert!(host().unwrap().state.join("workset.redb").exists());
+    }
+
+    /// `_rho`'s Zulip functions keep their routes beside Slack's, and take
+    /// Zulip events as Python gives them.
+    #[test]
+    fn zulip_routes_go_through_python() {
+        use rho_agent_types::AgentIdDomain;
+
+        use crate::store::StoreWrite as _;
+        let main = AgentId::from_counter(1, &AgentIdDomain(7)).unwrap();
+        let other = AgentId::from_counter(2, &AgentIdDomain(7)).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let db = rho_db::RhoDb::in_memory();
+        runtime.block_on(async {
+            let mut write = db.write().await;
+            write.init_store_tables();
+            write.create_workset(
+                WorksetId([7; 6]),
+                rho_agent_types::UnixMs(1),
+                rho_agent_types::WorksetKind::Isolated,
+                String::new(),
+            );
+            write.commit();
+        });
+        crate::testing::python(main, &db);
+        let code = format!(
+            r#"
+import _rho
+main, other = {main:?}, {other:?}
+assert _rho.zulip_owner() is None
+_rho.zulip_route(main)
+assert _rho.zulip_owner(3, "deploy") == main
+mention = {{"type": "message", "flags": ["mentioned"], "id": 1, "message": {{"id": 40, "type": "stream",
+    "sender_id": 9, "stream_id": 3, "subject": "deploy", "content": "@**roboman** hi"}}}}
+assert _rho.zulip_who_hears(mention, 11) == (main, 3, "deploy")
+follow = dict(mention, flags=[])
+assert _rho.zulip_who_hears(follow, 11) == (main, 3, "deploy")
+assert _rho.zulip_posted(41, 3, "deploy", other) == main
+reaction = {{"type": "reaction", "op": "add", "user_id": 9, "message_id": 41, "emoji_name": "eyes"}}
+assert _rho.zulip_who_hears(reaction, 11) == (other, 3, "deploy")
+_rho.zulip_moved(3, "deploy", 4, "done", [40, 41], "change_all")
+assert _rho.zulip_who_hears(reaction, 11) == (other, 4, "done")
+_rho.zulip_route(other, 5)
+_rho.zulip_route(main, 6, mode="top_level")
+assert _rho.zulip_who_hears(dict(follow, message=dict(follow["message"], stream_id=6, subject="new")), 11, True) == (main, 6, "new")
+_rho.zulip_route(other, 7, "x")
+for call, bad in ((_rho.zulip_route, dict(agent=main, stream=6, mode="loud")),
+        (_rho.zulip_route, dict(agent=main, stream=6, topic="x", mode="all")),
+        (_rho.zulip_route, dict(agent=main, topic="x")),
+        (_rho.zulip_moved, dict(from_stream=3, from_topic="a", to_stream=3, to_topic="b", message_ids=[], propagate_mode="all"))):
+    try:
+        call(**bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"took {{bad}}")
+_rho.zulip_unroute(7, "x")
+routes = _rho.zulip_routes()
+assert routes == {{
+    "organization": {{"agent": main, "mode": "mentions"}},
+    "streams": {{5: {{"agent": other, "mode": "mentions"}}, 6: {{"agent": main, "mode": "top_level"}}}},
+    "topics": {{(4, "done"): main}},
+}}, routes
+"#,
+            main = main.encoded().to_string(),
+            other = other.encoded().to_string(),
+        );
+        let (output, error) = runtime.block_on(eval(code)).unwrap();
+        assert_eq!(error, None, "{output}");
+    }
+
+    /// The Zulip backend end to end against a real Zulip, from the host's
+    /// Zulip server to the workset's routes and back: a person mentions
+    /// the bot in a topic, the agent the topic is routed to receives it
+    /// and replies with suggested replies, then gets the person's reaction
+    /// to the reply, their edit, their click on a suggestion, and the
+    /// topic's messages after someone renames it. Needs a Roboman chat
+    /// server, which has suggested replies, with a bot named roboman, a
+    /// member and an administrator (`ZULIP_E2E_SITE`, and
+    /// `ZULIP_E2E_KEYS`, a JSON file of `{email: {"id", "key"}}` with
+    /// `ZULIP_E2E_BOT`, `ZULIP_E2E_PERSON` and `ZULIP_E2E_ADMIN`, and
+    /// `ZULIP_E2E_STREAM`, a public stream):
+    /// `cargo test -p rho-agent zulip_end_to_end -- --ignored`.
+    #[test]
+    #[ignore = "needs a Zulip server"]
+    fn zulip_end_to_end() {
+        use rho_agent_types::AgentIdDomain;
+
+        use crate::store::StoreWrite as _;
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let site = url::Url::parse(&var("ZULIP_E2E_SITE")).unwrap();
+        let keys: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(var("ZULIP_E2E_KEYS")).unwrap()).unwrap();
+        let bot = var("ZULIP_E2E_BOT");
+        let credentials = zulip_server::Credentials {
+            site: site.clone(),
+            email: bot.clone(),
+            api_key: keys[&bot]["key"].as_str().unwrap().to_owned(),
+        };
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        // Python reads the socket's directory from its environment.
+        unsafe { std::env::set_var("RHO_RUNTIME_DIR", directory.path()) };
+        runtime.block_on(async {
+            let events = std::sync::Arc::new(zulip_server::Events::default());
+            let provider: zulip_server::CredentialsProvider =
+                std::sync::Arc::new(move || Some(credentials.clone()));
+            tokio::spawn(zulip_server::run_event_queue(
+                events.clone(),
+                provider.clone(),
+            ));
+            let listener =
+                tokio::net::UnixListener::bind(directory.path().join("zulip.sock")).unwrap();
+            tokio::spawn(zulip_server::serve(
+                listener,
+                zulip_server::router(provider, events),
+            ));
+        });
+
+        let main = AgentId::from_counter(1, &AgentIdDomain(7)).unwrap();
+        let db = rho_db::RhoDb::in_memory();
+        runtime.block_on(async {
+            let mut write = db.write().await;
+            write.init_store_tables();
+            write.create_workset(
+                WorksetId([7; 6]),
+                rho_agent_types::UnixMs(1),
+                rho_agent_types::WorksetKind::Isolated,
+                String::new(),
+            );
+            // An agent of the workset, for the routes to give events to.
+            write
+                .append(
+                    WorksetId([7; 6]),
+                    &crate::record::Record {
+                        at: rho_agent_types::UnixMs(2),
+                        event: crate::record::Event::AgentCreated {
+                            agent: main,
+                            spec: AgentSpec {
+                                runtime: Runtime::Claude {
+                                    model: rho_claude::Model::Opus,
+                                    effort: rho_claude::Effort::High,
+                                    session_id: uuid::Uuid::new_v4(),
+                                },
+                                props: Default::default(),
+                            },
+                        },
+                    },
+                )
+                .unwrap();
+            write.commit();
+        });
+        crate::testing::python(main, &db);
+        let code = format!(
+            r#"
+import asyncio, json, time
+import httpx, _rho, rho_zulip
+from rho import zulip
+
+main, site, stream = {main:?}, {site:?}, {stream:?}
+keys = json.load(open({keys:?}))
+def as_person(email):
+    return httpx.AsyncClient(base_url=site + "api/v1/", auth=(email, keys[email]["key"]))
+person, admin = as_person({person:?}), as_person({admin:?})
+async def say(client, method, path, **data):
+    reply = (await client.request(method, path, data=data)).json()
+    assert reply["result"] == "success", reply
+    return reply
+
+got = []
+zulip.route_messages(lambda agent, event: got.append((agent.id, event)))
+_rho.zulip_route(main)
+async def next_event(kind, timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for i, (agent, event) in enumerate(got):
+            if event["type"] == kind:
+                del got[i]
+                assert agent == main, (agent, event)
+                print(zulip.render(event))
+                return event
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"no {{kind}} event; got {{got}}")
+# The poll has the bot's id once Zulip said it.
+while zulip.bot_user() is None:
+    await asyncio.sleep(0.1)
+bot = zulip.bot_user()
+# The bot starts outside the stream: its first post there subscribes it,
+# which reactions need.
+await say(admin, "DELETE", "users/me/subscriptions", subscriptions=json.dumps([stream]), principals=json.dumps([bot]))
+await asyncio.sleep(1)
+
+topic = f"e2e {{time.time():.0f}}"
+asked = await say(person, "POST", "messages", type="stream", to=stream, topic=topic, content="@**roboman** can you deploy?")
+heard = await next_event("message")
+assert heard["message"]["id"] == asked["id"] and "mentioned" in heard["flags"]
+assert _rho.zulip_owner(heard["message"]["stream_id"], topic) == main
+stream_id = heard["message"]["stream_id"]
+
+# Unmentioned replies in the routed topic reach the agent too.
+await say(person, "POST", "messages", type="stream", to=stream, topic=topic, content="it is the API")
+assert (await next_event("message"))["message"]["content"] == "it is the API"
+
+# The agent replies from its notebook, with suggested replies.
+async def reply():
+    _rho._current.set(main)
+    return await rho_zulip.call("POST", "messages", type="stream", to=stream_id, topic=topic,
+                                content="I can. Deploy now?", suggest=["Deploy it", "Wait for CI"])
+post = (await asyncio.create_task(reply()))["id"]
+posted = (await say(person, "GET", f"messages/{{post}}"))["message"]
+widget = {{"widget_type": "suggested_replies", "extra_data": {{"replies": ["Deploy it", "Wait for CI"]}}}}
+assert posted["sender_id"] == bot and json.loads(posted["submessages"][0]["content"]) == widget, posted
+# Only a bot suggests replies.
+try:
+    await say(person, "POST", "messages", type="stream", to=stream, topic=topic, content="pick", widget_content=json.dumps(widget))
+    raise AssertionError("a person suggested replies")
+except Exception as e:
+    assert "Only bots can suggest replies" in str(e), e
+
+# A reaction to the post reaches its writer, with where the post is.
+await say(person, "POST", f"messages/{{post}}/reactions", emoji_name="tada")
+reacted = await next_event("reaction")
+assert (reacted["message_id"], reacted["stream_id"], reacted["subject"], reacted["op"]) == (post, stream_id, topic, "add")
+await say(person, "DELETE", f"messages/{{post}}/reactions", emoji_name="tada")
+assert (await next_event("reaction"))["op"] == "remove"
+
+# An edit arrives as the message as edited, with the text before.
+await say(person, "PATCH", f"messages/{{asked['id']}}", content="@**roboman** can you deploy the API?")
+edited = await next_event("message")
+assert edited["message"]["content"] == "@**roboman** can you deploy the API?"
+assert edited["previous_content"] == "@**roboman** can you deploy?"
+
+# A click on a suggestion is the person's own plain message in the topic,
+# the reply's text alone (web/src/suggested_replies.ts in Roboman chat).
+await say(person, "POST", "messages", type="stream", to=stream, topic=topic, content="Wait for CI")
+clicked = await next_event("message")
+assert clicked["message"]["content"] == "Wait for CI" and clicked["message"]["submessages"] == [], clicked
+
+# Renamed, the topic keeps its route, and the post its writer.
+renamed = topic + " (done)"
+await say(admin, "PATCH", f"messages/{{asked['id']}}", topic=renamed, propagate_mode="change_all")
+# Zulip's Notification Bot says so in the topic; the agent hears it too.
+notice = await next_event("message")
+assert notice["message"]["subject"] == renamed and notice["message"]["content"].startswith("This topic was moved here"), notice
+await say(person, "POST", "messages", type="stream", to=stream, topic=renamed, content="thanks")
+thanks = await next_event("message")
+assert (thanks["message"]["subject"], thanks["message"]["content"]) == (renamed, "thanks")
+assert _rho.zulip_owner(stream_id, renamed) == main and _rho.zulip_routes()["topics"].get((stream_id, topic)) is None
+await say(person, "POST", f"messages/{{post}}/reactions", emoji_name="eyes")
+assert (await next_event("reaction"))["subject"] == renamed
+
+# Zulip matches topic names in any case: so does the route.
+await say(person, "POST", "messages", type="stream", to=stream, topic=renamed.upper(), content="SHOUTING")
+assert (await next_event("message"))["message"]["content"] == "SHOUTING"
+
+# Routed by its name, a channel keeps its route through a rename, and
+# later headers show the new name.
+# The test host names no agents: ids stand for themselves.
+zulip.resolve = zulip.label = lambda handle: handle
+zulip.route(main, stream, mode="all")
+assert _rho.zulip_routes()["streams"][stream_id]["mode"] == "all"
+new_name = stream + "-renamed"
+await say(admin, "PATCH", f"streams/{{stream_id}}", new_name=new_name)
+try:
+    deadline = time.monotonic() + 10
+    while zulip._names.get(stream_id) != new_name and time.monotonic() < deadline:
+        await asyncio.sleep(0.1)
+    await say(person, "POST", "messages", type="stream", to=new_name, topic="after the rename", content="no mention")
+    after = await next_event("message")
+    assert zulip.render(after).startswith(f"[Zulip #{{new_name}} topic after the rename, id {{after['message']['id']}}, from "), zulip.render(after)
+    await say(person, "POST", f"messages/{{post}}/reactions", emoji_name="rocket")
+    assert zulip.render(await next_event("reaction")).startswith(f"[Zulip #{{new_name}} topic {{renamed}}, id {{post}}]")
+    assert zulip.routes()["channels"][new_name]["mode"] == "all"
+finally:
+    await say(admin, "PATCH", f"streams/{{stream_id}}", new_name=stream)
+_rho.zulip_unroute(stream_id)
+while zulip._names.get(stream_id) != stream:
+    await asyncio.sleep(0.1)
+
+# The person shares a file in the topic, and the agent downloads it.
+uploaded = (await person.post("user_uploads", files={{"file": ("notes.txt", b"rollout notes")}})).json()
+await say(person, "POST", "messages", type="stream", to=stream, topic=renamed, content=f"[notes.txt]({{uploaded['url']}})")
+shared = await next_event("message")
+assert uploaded["url"] in shared["message"]["content"]
+assert await rho_zulip.download(uploaded["url"]) == b"rollout notes"
+# The agent uploads a file and links it in its reply.
+async def share():
+    _rho._current.set(main)
+    mine = await rho_zulip.upload("summary.txt", b"deployed")
+    await rho_zulip.call("POST", "messages", type="stream", to=stream_id, topic=renamed,
+                         content=f"[summary.txt]({{mine['url']}})")
+    return mine["url"]
+link = await asyncio.create_task(share())
+assert await rho_zulip.download(link) == b"deployed"
+
+# Someone else adding the bot to a stream is a notice for the organization's
+# agent; the bot's own subscription, from its post, was not.
+await say(admin, "DELETE", "users/me/subscriptions", subscriptions=json.dumps([stream]), principals=json.dumps([bot]))
+await say(admin, "POST", "users/me/subscriptions", subscriptions=json.dumps([{{"name": stream}}]), principals=json.dumps([bot]))
+added = await next_event("subscription")
+assert [s["stream_id"] for s in added["subscriptions"]] == [stream_id]
+await asyncio.sleep(1)
+assert not got, got
+print("zulip end to end ok")
+"#,
+            main = main.encoded().to_string(),
+            site = site.as_str(),
+            stream = var("ZULIP_E2E_STREAM"),
+            keys = var("ZULIP_E2E_KEYS"),
+            person = var("ZULIP_E2E_PERSON"),
+            admin = var("ZULIP_E2E_ADMIN"),
+        );
+        let (output, error) = runtime.block_on(eval(code)).unwrap();
+        println!("{output}");
+        assert_eq!(error, None, "{output}");
+        assert!(output.ends_with("zulip end to end ok\n"), "{output}");
     }
 }

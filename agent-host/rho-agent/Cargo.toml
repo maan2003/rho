@@ -60,6 +60,7 @@ uuid.workspace = true
 rho-terminal.workspace = true
 
 [dev-dependencies]
+zulip-server.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [[test]]

@@ -261,6 +261,40 @@ text, such as a link unfurling, is not heard. Direct messages, other
 reactions and the bot's own posts are not routed; a handler of the policy's
 own may act on them.
 
+## Zulip
+
+Zulip runs beside Slack, the same way: the host holds the bot's event queue
+(it registers one for every public stream, and registers again when Zulip
+drops it, which loses events) and buffers its events in memory; agents
+call Zulip's API through the host's Zulip server, which signs each call as
+the one bot and forwards only the endpoints it lists. One Python poll
+serves every handler that `rho.zulip` adds. Credentials come from `rho
+zulip init`; until then, nothing reaches Zulip.
+
+A workset routes Zulip as it routes Slack (`rho.zulip.route_messages`),
+with its own routes beside Slack's in `workset.redb`, and the same rules,
+with Zulip's names: the organization for the workspace, a channel for a
+channel, a topic of a channel for a thread. Agents name channels by name,
+in routes and in the headers they read, and messages by id; the routes
+keep each channel's id, so a renamed channel keeps its routes, and the
+workset keeps the names current from Zulip's channel events. A topic is
+its name in any case, as Zulip compares it (`UPPER` in Postgres), and is
+listed by the name it last had. `top_level` hears each message that starts
+a topic. Zulip lets people rename a topic or move it
+to another stream, so a topic route follows its topic when the whole topic
+moves, and covers both topics when a topic is split from a message on;
+a post keeps its writer wherever it moves. Zulip sends a reaction only to
+the stream's subscribers, so the bot subscribes to each stream where a
+notebook posts; that subscription is not a notice, one by someone else is.
+
+The Zulip server is Roboman chat, Fedi's fork, which gives a bot's channel
+message up to 3 suggested replies (`rho_zulip.call(..., suggest=[...])`, its
+`suggested_replies` widget). The server checks them and draws them as
+buttons while the message is the latest in its topic; a click is the
+person's plain message with the reply's text in that topic, so the topic's
+route delivers it like any other message and the workset needs no state for
+suggestions.
+
 ## GUI sync
 
 The GUI syncs each host's mail log from the newest event it holds and receives the

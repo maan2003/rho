@@ -38,6 +38,7 @@ members = [
   "agent-host/rho-watch",
   "agent-host/rho-web-search",
   "agent-host/slack-server",
+  "agent-host/zulip-server",
   "crates/gui/rho-gui",
   "crates/gui/rho-gui-agents",
   "crates/gui/rho-gui-chat",
@@ -191,6 +192,7 @@ serde_json_lenient = "0.2"
 serde_yaml = "0.9"
 sha2 = "0.11"
 slack-server = { path = "agent-host/slack-server" }
+zulip-server = { path = "agent-host/zulip-server" }
 subtle = "2.6"
 tempfile = { version = "3", default-features = false }
 tokio = { version = "1", features = [

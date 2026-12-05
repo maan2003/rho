@@ -77,6 +77,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.socket_mode.aiohttp import SocketModeClient
 from slack_sdk.rho import Events, download
 from rho_notion import NotionError, call, text, tools, watch
+from rho_zulip import Events as ZulipEvents, ZulipError, download as zulip_download, upload
 assert AsyncWebClient().base_url == "http://slack/api/"
 try:
     WebClient()

@@ -242,6 +242,48 @@ def slack_routes() -> dict:
     """`{"workspace": {"agent", "mode"} | None, "channels": {channel:
     {"agent", "mode"}}, "threads": {(channel, thread_ts): agent}}`."""
 
+# -- Zulip routes ------------------------------------------------------------
+# The workset's, beside Slack's in `workset.redb`; `rho.zulip` wraps them.
+# Streams go by id. A route without `stream` is the organization's; one
+# with `topic` too is a topic's.
+
+def zulip_who_hears(event: dict, bot_user: int, starts_topic: bool = False) -> tuple[str, int, str] | None:
+    """The agent a Zulip `message` event, or a reaction added to or removed
+    from an agent's post, goes to, if anyone hears it, with the stream and
+    topic it is in now, given the bot's user id. `starts_topic` says that
+    the message is the first of its topic, which a `top_level` route hears.
+    A mention in a topic with no route routes the topic to that agent."""
+def zulip_owner(stream: int | None = None, topic: str | None = None) -> str | None:
+    """The agent of the most specific route that covers the scope."""
+def zulip_route(
+    agent: str,
+    stream: int | None = None,
+    topic: str | None = None,
+    mode: Literal["mentions", "top_level", "all"] | None = None,
+) -> None:
+    """Route the scope to `agent`. A topic route takes no mode; the others
+    hear "mentions" without one."""
+def zulip_unroute(stream: int | None = None, topic: str | None = None) -> None: ...
+def zulip_posted(message_id: int, stream: int, topic: str, agent: str) -> str:
+    """`agent` wrote the bot's post `message_id` in the topic: reactions to
+    it go to `agent`, and the topic is routed to `agent` unless it has a
+    route. Returns the agent the topic routes to."""
+def zulip_moved(
+    from_stream: int,
+    from_topic: str,
+    to_stream: int,
+    to_topic: str,
+    message_ids: list[int],
+    propagate_mode: Literal["change_one", "change_later", "change_all"],
+) -> None:
+    """Someone moved messages, as an `update_message` event says: the posts
+    among them are where they went, and the topic's route follows the
+    topic moved whole and covers both after a `change_later` move, unless
+    the new topic has a route."""
+def zulip_routes() -> dict:
+    """`{"organization": {"agent", "mode"} | None, "streams": {stream:
+    {"agent", "mode"}}, "topics": {(stream, topic): agent}}`."""
+
 # -- inside an agent's notebook ----------------------------------------------
 
 def current_agent() -> str | None:

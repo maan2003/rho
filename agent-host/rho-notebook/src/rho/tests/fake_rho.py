@@ -40,6 +40,11 @@ class State:
         self.slack_routes = {}  # Slack event ts, or a reacted post's ts -> (the agent it goes to, thread)
         self.slack_posts = []  # (channel, ts, thread_ts, agent)
         self.slack_table = {"workspace": None, "channels": {}, "threads": {}}  # what slack_routes returns
+        self.zulip_owner = None  # the organization route's agent
+        self.zulip_routes = {}  # a message id, or ("reaction", a post's id) -> (agent, stream, topic)
+        self.zulip_posts = []  # (message id, stream, topic, agent)
+        self.zulip_moves = []  # zulip_moved's arguments
+        self.zulip_table = {"organization": None, "streams": {}, "topics": {}}  # what zulip_routes returns
         self.ids = itertools.count(1)
         self.lock = threading.Lock()
 
@@ -478,3 +483,37 @@ def slack_posted(channel, ts, thread_ts, agent):
 
 def slack_route(agent, channel=None, thread_ts=None, mode=None):
     STATE.calls.append(("slack_route", (agent, channel, thread_ts, mode)))
+
+
+def zulip_who_hears(event, bot_user, starts_topic=False):
+    if event["type"] == "message":
+        key = event["message"]["id"]
+    else:
+        key = ("reaction", event["message_id"])
+    STATE.calls.append(("zulip_who_hears", (event["type"], key, bot_user, starts_topic)))
+    return STATE.zulip_routes.get(key)
+
+
+def zulip_owner(stream=None, topic=None):
+    return STATE.zulip_owner
+
+
+def zulip_routes():
+    return copy.deepcopy(STATE.zulip_table)
+
+
+def zulip_posted(message_id, stream, topic, agent):
+    STATE.zulip_posts.append((message_id, stream, topic, agent))
+    return agent
+
+
+def zulip_moved(from_stream, from_topic, to_stream, to_topic, message_ids, propagate_mode):
+    STATE.zulip_moves.append((from_stream, from_topic, to_stream, to_topic, message_ids, propagate_mode))
+
+
+def zulip_route(agent, stream=None, topic=None, mode=None):
+    STATE.calls.append(("zulip_route", (agent, stream, topic, mode)))
+
+
+def zulip_unroute(stream=None, topic=None):
+    STATE.calls.append(("zulip_unroute", (stream, topic)))

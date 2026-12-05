@@ -143,6 +143,10 @@ impl RuntimePaths {
         self.directory.join("slack.sock")
     }
 
+    pub fn zulip_socket(&self) -> std::path::PathBuf {
+        self.directory.join("zulip.sock")
+    }
+
     pub fn notion_socket(&self) -> std::path::PathBuf {
         self.directory.join("notion.sock")
     }

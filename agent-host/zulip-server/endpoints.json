@@ -1,0 +1,90 @@
+{
+  "endpoints": {
+    "GET users/me": [],
+    "GET users": [
+      "client_gravatar",
+      "include_custom_profile_fields",
+      "user_ids"
+    ],
+    "GET users/{id}": [
+      "client_gravatar",
+      "include_custom_profile_fields"
+    ],
+    "GET users/me/subscriptions": [
+      "include_subscribers"
+    ],
+    "POST users/me/subscriptions": [
+      "subscriptions"
+    ],
+    "DELETE users/me/subscriptions": [
+      "subscriptions"
+    ],
+    "GET users/me/{id}/topics": [
+      "allow_empty_topic_name"
+    ],
+    "GET streams": [
+      "include_public",
+      "include_web_public",
+      "include_subscribed",
+      "exclude_archived",
+      "include_all",
+      "include_default",
+      "include_owner_subscribed",
+      "include_can_access_content"
+    ],
+    "GET streams/{id}": [],
+    "GET get_stream_id": [
+      "stream"
+    ],
+    "GET messages": [
+      "anchor",
+      "include_anchor",
+      "num_before",
+      "num_after",
+      "narrow",
+      "client_gravatar",
+      "apply_markdown",
+      "message_ids",
+      "allow_empty_topic_name"
+    ],
+    "GET messages/{id}": [
+      "apply_markdown",
+      "allow_empty_topic_name"
+    ],
+    "GET messages/{id}/history": [
+      "allow_empty_topic_name"
+    ],
+    "POST messages": [
+      "type",
+      "to",
+      "topic",
+      "content",
+      "widget_content",
+      "read_by_sender"
+    ],
+    "PATCH messages/{id}": [
+      "topic",
+      "propagate_mode",
+      "send_notification_to_old_thread",
+      "send_notification_to_new_thread",
+      "content",
+      "stream_id",
+      "prev_content_sha256"
+    ],
+    "DELETE messages/{id}": [],
+    "POST messages/{id}/reactions": [
+      "emoji_name",
+      "emoji_code",
+      "reaction_type"
+    ],
+    "DELETE messages/{id}/reactions": [
+      "emoji_name",
+      "emoji_code",
+      "reaction_type"
+    ],
+    "POST user_uploads": [
+      "file"
+    ],
+    "GET realm/emoji": []
+  }
+}

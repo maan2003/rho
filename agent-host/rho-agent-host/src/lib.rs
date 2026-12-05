@@ -396,6 +396,36 @@ fn spawn_slack_server(
     Ok(())
 }
 
+/// Serves the Zulip API to agents, as the bot `rho zulip init` installs,
+/// beside Slack: a host can serve both.
+fn spawn_zulip_server(listener: tokio::net::UnixListener, secrets: PlatformSecrets) {
+    let credentials: zulip_server::CredentialsProvider = Arc::new(move || {
+        let read = |name| secrets.get(name).ok().map(|value| value.trim().to_owned());
+        // A base URL: joining `api/v1/...` keeps a path such as `/chat/`.
+        let mut site = url::Url::parse(&read("ZULIP_SITE")?).ok()?;
+        if !site.path().ends_with('/') {
+            site.set_path(&format!("{}/", site.path()));
+        }
+        let (email, api_key) = (read("ZULIP_EMAIL")?, read("ZULIP_API_KEY")?);
+        (!email.is_empty() && !api_key.is_empty()).then_some(zulip_server::Credentials {
+            site,
+            email,
+            api_key,
+        })
+    });
+    let events = Arc::new(zulip_server::Events::default());
+    tokio::spawn(zulip_server::run_event_queue(
+        events.clone(),
+        credentials.clone(),
+    ));
+    let router = zulip_server::router(credentials, events);
+    tokio::spawn(async move {
+        if let Err(error) = zulip_server::serve(listener, router).await {
+            tracing::error!(%error, "zulip server stopped");
+        }
+    });
+}
+
 fn spawn_notion_server(listener: tokio::net::UnixListener, secrets: PlatformSecrets) {
     let read = secrets.clone();
     let router = notion_server::router(
@@ -434,21 +464,26 @@ fn start_runtime_sockets(
     let lock = lock_runtime_directory(&paths)?;
     let octo_socket = paths.octo_socket();
     let slack_socket = paths.slack_socket();
+    let zulip_socket = paths.zulip_socket();
     let notion_socket = paths.notion_socket();
     let google_socket = paths.google_socket();
     prepare_socket_path(&octo_socket, "octo")?;
     prepare_socket_path(&slack_socket, "slack")?;
+    prepare_socket_path(&zulip_socket, "zulip")?;
     prepare_socket_path(&notion_socket, "notion")?;
     prepare_socket_path(&google_socket, "google")?;
     let octo = tokio::net::UnixListener::bind(&octo_socket)
         .with_context(|| format!("bind octo socket {}", octo_socket.display()))?;
     let slack_listener = tokio::net::UnixListener::bind(&slack_socket)
         .with_context(|| format!("bind slack socket {}", slack_socket.display()))?;
+    let zulip_listener = tokio::net::UnixListener::bind(&zulip_socket)
+        .with_context(|| format!("bind zulip socket {}", zulip_socket.display()))?;
     let notion_listener = tokio::net::UnixListener::bind(&notion_socket)
         .with_context(|| format!("bind notion socket {}", notion_socket.display()))?;
     let google_listener = tokio::net::UnixListener::bind(&google_socket)
         .with_context(|| format!("bind google socket {}", google_socket.display()))?;
     spawn_slack_server(slack_listener, secrets.clone())?;
+    spawn_zulip_server(zulip_listener, secrets.clone());
     spawn_notion_server(notion_listener, secrets.clone());
     spawn_google_server(google_listener, secrets);
     Ok(RuntimeSockets {
@@ -1385,6 +1420,7 @@ mod tests {
 
         assert!(paths.octo_socket().exists());
         assert!(paths.slack_socket().exists());
+        assert!(paths.zulip_socket().exists());
         assert!(paths.notion_socket().exists());
         assert!(paths.google_socket().exists());
         assert!(paths.host_lock().exists());
